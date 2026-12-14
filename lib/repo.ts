@@ -1,0 +1,763 @@
+// All reads and writes. Every write runs in a transaction and records one or
+// more rows in `activity`; the highest activity id is the data version that
+// clients poll to know when to refresh.
+
+import { z } from 'zod'
+import type { Db, Row } from './db'
+import { guardRecord } from './guard'
+import { DEFAULT_STAGE, stageFromAny, stageLabel } from './stages'
+import type { Activity, Company, DashboardState, Interaction, Person, Project, Software, Source } from './types'
+import {
+  CompanyCreate,
+  CompanyPatch,
+  InteractionCreate,
+  InteractionPatch,
+  PersonCreate,
+  PersonPatch,
+  ProjectCreate,
+  ProjectPatch,
+  SoftwareCreate,
+  SoftwarePatch,
+  SourceCreate,
+  SourcePatch,
+  formatZodError,
+} from './validate'
+
+export class HttpError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+
+function parse<T>(schema: z.ZodType<T>, input: unknown): T {
+  const r = schema.safeParse(input)
+  if (!r.success) throw new HttpError(400, formatZodError(r.error))
+  return r.data
+}
+
+function guard(table: string, record: Record<string, unknown>) {
+  const issues = guardRecord(table, record)
+  if (issues.length) {
+    throw new HttpError(
+      400,
+      `Personal contact details are not stored here. Remove ${issues.join('; ')}. Organisation mailboxes such as info@ are fine.`,
+    )
+  }
+}
+
+// ---------------------------------------------------------------- tables
+
+type ChildTable = 'people' | 'projects' | 'software' | 'sources'
+
+const ID_PREFIX: Record<ChildTable | 'companies', string> = {
+  companies: 'C',
+  people: 'P',
+  projects: 'J',
+  software: 'S',
+  sources: 'R',
+}
+
+const LOCK: Record<ChildTable | 'companies', number> = {
+  companies: 724511,
+  people: 724512,
+  projects: 724513,
+  software: 724514,
+  sources: 724515,
+}
+
+export const COMPANY_RESEARCH_FIELDS = [
+  'name',
+  'segment',
+  'markets',
+  'hq_city',
+  'hq_country',
+  'legal_entity',
+  'ownership',
+  'european_offices',
+  'website',
+  'contact_route',
+  'fit_notes',
+  'research_gaps',
+  'researched_on',
+] as const
+export const COMPANY_TEAM_FIELDS = ['stage', 'owner', 'next_step', 'next_step_due', 'notes'] as const
+const COMPANY_FIELDS = [...COMPANY_RESEARCH_FIELDS, ...COMPANY_TEAM_FIELDS] as const
+
+const CHILD_FIELDS: Record<ChildTable, readonly string[]> = {
+  people: ['company_id', 'name', 'title', 'office', 'role_group', 'evidence', 'source_url', 'seen', 'title_checked', 'notes'],
+  projects: [
+    'company_id',
+    'type',
+    'name',
+    'city',
+    'country',
+    'capacity',
+    'power_basis',
+    'basis_as_stated',
+    'status',
+    'year',
+    'evidence',
+    'source_url',
+  ],
+  software: ['company_id', 'tool', 'category', 'evidence', 'source_url'],
+  sources: ['company_id', 'title', 'publisher', 'date', 'type', 'url'],
+}
+// Fields the team edits; a research import never overwrites them.
+const CHILD_TEAM_FIELDS: Record<ChildTable, readonly string[]> = {
+  people: ['title_checked', 'notes'],
+  projects: [],
+  software: [],
+  sources: [],
+}
+
+const CHILD_SCHEMAS = {
+  people: { create: PersonCreate, patch: PersonPatch, label: 'person', nameField: 'name' },
+  projects: { create: ProjectCreate, patch: ProjectPatch, label: 'project', nameField: 'name' },
+  software: { create: SoftwareCreate, patch: SoftwarePatch, label: 'software', nameField: 'tool' },
+  sources: { create: SourceCreate, patch: SourcePatch, label: 'source', nameField: 'title' },
+} as const
+
+const FIELD_LABEL: Record<string, string> = {
+  stage: 'stage',
+  owner: 'owner',
+  next_step: 'next step',
+  next_step_due: 'next step due date',
+  notes: 'notes',
+  contact_route: 'contact route',
+  fit_notes: 'fit notes',
+  research_gaps: 'research gaps',
+  hq_city: 'HQ city',
+  hq_country: 'HQ country',
+  legal_entity: 'legal entity',
+  european_offices: 'European offices',
+  title_checked: 'title check',
+  role_group: 'role group',
+  source_url: 'source link',
+  power_basis: 'power basis',
+  basis_as_stated: 'basis as stated',
+}
+const label = (f: string) => FIELD_LABEL[f] ?? f.replace(/_/g, ' ')
+
+// ---------------------------------------------------------------- helpers
+
+async function logActivity(
+  tx: Db,
+  a: { actor: string; action: string; entity: string; entityId: string; companyId: string | null; summary: string; detail?: unknown },
+) {
+  await tx.query(
+    `insert into activity(actor, action, entity, entity_id, company_id, summary, detail)
+     values ($1, $2, $3, $4, $5, $6, $7::text::jsonb)`,
+    [a.actor, a.action, a.entity, a.entityId, a.companyId, a.summary, a.detail === undefined ? null : JSON.stringify(a.detail)],
+  )
+}
+
+async function nextId(tx: Db, table: ChildTable | 'companies'): Promise<string> {
+  await tx.query('select pg_advisory_xact_lock($1)', [LOCK[table]])
+  const prefix = ID_PREFIX[table]
+  const rows = await tx.query<{ n: number | null }>(
+    `select max(substring(id from 2)::int) as n from ${table} where id ~ $1`,
+    [`^${prefix}[0-9]+$`],
+  )
+  const n = (rows[0]?.n ?? 0) + 1
+  return `${prefix}${String(n).padStart(3, '0')}`
+}
+
+const COMPANY_SELECT = `
+  select c.*,
+    coalesce(i.n, 0)::int as contacts_count,
+    coalesce(i.outbound, 0)::int as outbound_count,
+    coalesce(i.inbound, 0)::int as inbound_count,
+    i.last as last_contact
+  from companies c
+  left join (
+    select company_id,
+      count(*) as n,
+      count(*) filter (where direction = 'Outbound') as outbound,
+      count(*) filter (where direction = 'Inbound') as inbound,
+      max(date) as last
+    from interactions group by company_id
+  ) i on i.company_id = c.id`
+
+async function getCompany(tx: Db, id: string): Promise<Company | null> {
+  const rows = await tx.query<Company>(`${COMPANY_SELECT} where c.id = $1`, [id])
+  return rows[0] ?? null
+}
+
+async function requireCompany(tx: Db, id: string): Promise<Company> {
+  const c = await getCompany(tx, id)
+  if (!c) throw new HttpError(404, `No company ${id}`)
+  return c
+}
+
+function changedFields(before: Row, patch: Row): string[] {
+  return Object.keys(patch).filter((k) => {
+    const a = before[k] ?? null
+    const b = patch[k] ?? null
+    return a !== b
+  })
+}
+
+function describeChanges(changed: string[], before: Row, after: Row): string {
+  if (changed.includes('stage')) {
+    const rest = changed.filter((f) => f !== 'stage')
+    const moved = `moved from ${stageLabel(String(before.stage))} to ${stageLabel(String(after.stage))}`
+    return rest.length ? `${moved}; edited ${rest.map(label).join(', ')}` : moved
+  }
+  return `edited ${changed.map(label).join(', ')}`
+}
+
+function setClause(fields: string[], startAt: number): string {
+  return fields.map((f, i) => `${f} = $${i + startAt}`).join(', ')
+}
+
+// ---------------------------------------------------------------- reads
+
+export async function getVersion(db: Db): Promise<number> {
+  const rows = await db.query<{ v: number }>('select coalesce(max(id), 0)::int as v from activity')
+  return rows[0]?.v ?? 0
+}
+
+export async function getState(db: Db): Promise<DashboardState> {
+  return db.tx(async (tx) => {
+    const version = await getVersion(tx)
+    const [companies, people, projects, software, sources, interactions, activity] = await Promise.all([
+      tx.query<Company>(`${COMPANY_SELECT} order by lower(c.name)`),
+      tx.query<Person>('select * from people order by company_id, id'),
+      tx.query<Project>('select * from projects order by company_id, id'),
+      tx.query<Software>('select * from software order by company_id, id'),
+      tx.query<Source>('select * from sources order by company_id, id'),
+      tx.query<Interaction>('select * from interactions order by date desc, id desc'),
+      tx.query<Activity>(
+        'select id, at, actor, action, entity, entity_id, company_id, summary from activity order by id desc limit 200',
+      ),
+    ])
+    return { version, companies, people, projects, software, sources, interactions, activity }
+  })
+}
+
+// ---------------------------------------------------------------- companies
+
+export async function createCompany(db: Db, input: unknown, actor: string): Promise<Company> {
+  const data = parse(CompanyCreate, input)
+  guard('companies', data)
+  return db.tx(async (tx) => {
+    const dupe = await tx.query('select id from companies where lower(name) = lower($1)', [data.name])
+    if (dupe.length) throw new HttpError(409, `${data.name} is already on the board (${dupe[0].id}).`)
+    const id = await nextId(tx, 'companies')
+    const fields = Object.keys(data)
+    await tx.query(
+      `insert into companies (id, ${fields.join(', ')}, updated_by) values ($1, ${fields.map((_, i) => `$${i + 2}`).join(', ')}, $${fields.length + 2})`,
+      [id, ...fields.map((f) => (data as Row)[f]), actor],
+    )
+    await logActivity(tx, { actor, action: 'create', entity: 'company', entityId: id, companyId: id, summary: `added ${data.name}` })
+    return requireCompany(tx, id)
+  })
+}
+
+export async function updateCompany(db: Db, id: string, input: unknown, actor: string): Promise<Company> {
+  const patch = parse(CompanyPatch, input) as Row
+  guard('companies', patch)
+  return db.tx(async (tx) => {
+    const rows = await tx.query<Company>('select * from companies where id = $1 for update', [id])
+    const before = rows[0]
+    if (!before) throw new HttpError(404, `No company ${id}`)
+    const changed = changedFields(before as unknown as Row, patch)
+    if (!changed.length) return requireCompany(tx, id)
+    await tx.query(
+      `update companies set ${setClause(changed, 2)}, updated_at = now(), updated_by = $${changed.length + 2} where id = $1`,
+      [id, ...changed.map((f) => patch[f]), actor],
+    )
+    const after = { ...before, ...patch }
+    await logActivity(tx, {
+      actor,
+      action: changed.includes('stage') ? 'stage' : 'update',
+      entity: 'company',
+      entityId: id,
+      companyId: id,
+      summary: describeChanges(changed, before as unknown as Row, after),
+      detail: Object.fromEntries(changed.map((f) => [f, { from: (before as unknown as Row)[f] ?? null, to: patch[f] ?? null }])),
+    })
+    return requireCompany(tx, id)
+  })
+}
+
+// ---------------------------------------------------------------- child rows
+
+export async function createChild(db: Db, table: ChildTable, input: unknown, actor: string): Promise<Row> {
+  const spec = CHILD_SCHEMAS[table]
+  const data = parse(spec.create as z.ZodType<Row>, input)
+  guard(table, data)
+  return db.tx(async (tx) => {
+    const company = await requireCompany(tx, String(data.company_id))
+    const id = await nextId(tx, table)
+    const fields = Object.keys(data)
+    await tx.query(
+      `insert into ${table} (id, ${fields.join(', ')}, updated_by) values ($1, ${fields.map((_, i) => `$${i + 2}`).join(', ')}, $${fields.length + 2})`,
+      [id, ...fields.map((f) => data[f]), actor],
+    )
+    const name = String(data[spec.nameField] || data.url || id)
+    await logActivity(tx, {
+      actor,
+      action: 'create',
+      entity: spec.label,
+      entityId: id,
+      companyId: company.id,
+      summary: `added ${spec.label} ${name}`,
+    })
+    const rows = await tx.query(`select * from ${table} where id = $1`, [id])
+    return rows[0]
+  })
+}
+
+export async function updateChild(db: Db, table: ChildTable, id: string, input: unknown, actor: string): Promise<Row> {
+  const spec = CHILD_SCHEMAS[table]
+  const patch = parse(spec.patch as z.ZodType<Row>, input)
+  guard(table, patch)
+  return db.tx(async (tx) => {
+    const rows = await tx.query(`select * from ${table} where id = $1 for update`, [id])
+    const before = rows[0]
+    if (!before) throw new HttpError(404, `No ${spec.label} ${id}`)
+    const changed = changedFields(before, patch)
+    if (!changed.length) return before
+    await tx.query(
+      `update ${table} set ${setClause(changed, 2)}, updated_at = now(), updated_by = $${changed.length + 2} where id = $1`,
+      [id, ...changed.map((f) => patch[f]), actor],
+    )
+    await logActivity(tx, {
+      actor,
+      action: 'update',
+      entity: spec.label,
+      entityId: id,
+      companyId: String(before.company_id),
+      summary: `edited ${spec.label} ${String(before[spec.nameField] || id)}: ${changed.map(label).join(', ')}`,
+      detail: Object.fromEntries(changed.map((f) => [f, { from: before[f] ?? null, to: patch[f] ?? null }])),
+    })
+    const after = await tx.query(`select * from ${table} where id = $1`, [id])
+    return after[0]
+  })
+}
+
+export async function deleteChild(db: Db, table: ChildTable, id: string, actor: string): Promise<void> {
+  const spec = CHILD_SCHEMAS[table]
+  await db.tx(async (tx) => {
+    const rows = await tx.query(`delete from ${table} where id = $1 returning *`, [id])
+    const gone = rows[0]
+    if (!gone) throw new HttpError(404, `No ${spec.label} ${id}`)
+    await logActivity(tx, {
+      actor,
+      action: 'delete',
+      entity: spec.label,
+      entityId: id,
+      companyId: String(gone.company_id),
+      summary: `removed ${spec.label} ${String(gone[spec.nameField] || gone.url || id)}`,
+      detail: gone,
+    })
+  })
+}
+
+// ---------------------------------------------------------------- interactions
+
+export async function createInteraction(db: Db, input: unknown, actor: string): Promise<Interaction> {
+  const data = parse(InteractionCreate, input)
+  guard('interactions', data)
+  return db.tx(async (tx) => {
+    const company = await requireCompany(tx, data.company_id)
+    if (data.person_id) {
+      const p = await tx.query<{ company_id: string }>('select company_id from people where id = $1', [data.person_id])
+      if (!p.length) throw new HttpError(400, `No person ${data.person_id}`)
+      if (p[0].company_id !== company.id) throw new HttpError(400, `${data.person_id} does not work at ${company.name}`)
+    }
+    const rows = await tx.query<Interaction>(
+      `insert into interactions (company_id, person_id, date, channel, direction, summary, outcome, next_step, next_step_due, logged_by)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) returning *`,
+      [
+        company.id,
+        data.person_id ?? null,
+        data.date,
+        data.channel,
+        data.direction,
+        data.summary ?? '',
+        data.outcome ?? '',
+        data.next_step ?? '',
+        data.next_step_due ?? null,
+        actor,
+      ],
+    )
+    const interaction = rows[0]
+    await logActivity(tx, {
+      actor,
+      action: 'contact',
+      entity: 'interaction',
+      entityId: String(interaction.id),
+      companyId: company.id,
+      summary: `logged ${data.direction.toLowerCase()} ${data.channel.toLowerCase()} with ${company.name}`,
+    })
+
+    // Follow-on changes to the company, each recorded in the activity log.
+    const companyPatch: Row = {}
+    if (data.direction === 'Outbound' && company.stage === 'need_to_contact') companyPatch.stage = 'contacted'
+    if (data.next_step) companyPatch.next_step = data.next_step
+    if (data.next_step_due) companyPatch.next_step_due = data.next_step_due
+    const changed = changedFields(company as unknown as Row, companyPatch)
+    if (changed.length) {
+      await tx.query(
+        `update companies set ${setClause(changed, 2)}, updated_at = now(), updated_by = $${changed.length + 2} where id = $1`,
+        [company.id, ...changed.map((f) => companyPatch[f]), actor],
+      )
+      await logActivity(tx, {
+        actor,
+        action: changed.includes('stage') ? 'stage' : 'update',
+        entity: 'company',
+        entityId: company.id,
+        companyId: company.id,
+        summary: `${describeChanges(changed, company as unknown as Row, { ...company, ...companyPatch })} (from logged contact)`,
+        detail: Object.fromEntries(
+          changed.map((f) => [f, { from: (company as unknown as Row)[f] ?? null, to: companyPatch[f] ?? null }]),
+        ),
+      })
+    }
+    return interaction
+  })
+}
+
+export async function updateInteraction(db: Db, id: number, input: unknown, actor: string): Promise<Interaction> {
+  const patch = parse(InteractionPatch, input) as Row
+  guard('interactions', patch)
+  return db.tx(async (tx) => {
+    const rows = await tx.query<Interaction>('select * from interactions where id = $1 for update', [id])
+    const before = rows[0]
+    if (!before) throw new HttpError(404, `No logged contact ${id}`)
+    if (patch.person_id) {
+      const p = await tx.query<{ company_id: string }>('select company_id from people where id = $1', [patch.person_id])
+      if (!p.length || p[0].company_id !== before.company_id) throw new HttpError(400, `${String(patch.person_id)} is not at this company`)
+    }
+    const changed = changedFields(before as unknown as Row, patch)
+    if (!changed.length) return before
+    const updated = await tx.query<Interaction>(
+      `update interactions set ${setClause(changed, 2)}, updated_at = now() where id = $1 returning *`,
+      [id, ...changed.map((f) => patch[f])],
+    )
+    await logActivity(tx, {
+      actor,
+      action: 'update',
+      entity: 'interaction',
+      entityId: String(id),
+      companyId: before.company_id,
+      summary: `edited logged contact of ${before.date}: ${changed.map(label).join(', ')}`,
+    })
+    return updated[0]
+  })
+}
+
+export async function deleteInteraction(db: Db, id: number, actor: string): Promise<void> {
+  await db.tx(async (tx) => {
+    const rows = await tx.query<Interaction>('delete from interactions where id = $1 returning *', [id])
+    const gone = rows[0]
+    if (!gone) throw new HttpError(404, `No logged contact ${id}`)
+    await logActivity(tx, {
+      actor,
+      action: 'delete',
+      entity: 'interaction',
+      entityId: String(id),
+      companyId: gone.company_id,
+      summary: `removed logged ${gone.direction.toLowerCase()} ${gone.channel.toLowerCase()} of ${gone.date}`,
+      detail: gone,
+    })
+  })
+}
+
+// ---------------------------------------------------------------- import and export
+
+export const EXPORT_FORMAT = 'cat-outreach-dashboard'
+
+const str = z.preprocess((v) => (v === null || v === undefined ? '' : typeof v === 'number' ? String(v) : v), z.string().trim().max(5000))
+const dateOrNull = z.preprocess(
+  (v) => (typeof v === 'string' && v.trim() ? v.trim() : null),
+  z.union([z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD'), z.null()]),
+)
+const ImportCompany = z.object({
+  id: z.string().regex(/^C[0-9]{3,}$/),
+  name: z.string().trim().min(1).max(300),
+  stage: z.unknown().optional(),
+  status: z.unknown().optional(),
+  owner: str.optional(),
+  next_step: str.optional(),
+  next_step_due: dateOrNull.optional(),
+  segment: str.optional(),
+  markets: str.optional(),
+  hq_city: str.optional(),
+  hq_country: str.optional(),
+  legal_entity: str.optional(),
+  ownership: str.optional(),
+  european_offices: str.optional(),
+  website: str.optional(),
+  contact_route: str.optional(),
+  fit_notes: str.optional(),
+  research_gaps: str.optional(),
+  researched_on: str.optional(),
+  notes: str.optional(),
+})
+const ImportPerson = z.object({
+  id: z.string().regex(/^P[0-9]{3,}$/),
+  company_id: z.string(),
+  name: z.string().trim().min(1).max(300),
+  title: str.optional(),
+  office: str.optional(),
+  role_group: str.optional(),
+  evidence: str.optional(),
+  source_url: str.optional(),
+  seen: str.optional(),
+  title_checked: z.preprocess((v) => v === true || v === 'TRUE' || v === 'true', z.boolean()).optional(),
+  notes: str.optional(),
+})
+const ImportProject = z.object({
+  id: z.string().regex(/^J[0-9]{3,}$/),
+  company_id: z.string(),
+  type: str.optional(),
+  name: str.optional(),
+  city: str.optional(),
+  country: str.optional(),
+  capacity: str.optional(),
+  power_basis: str.optional(),
+  basis_as_stated: str.optional(),
+  status: str.optional(),
+  year: str.optional(),
+  evidence: str.optional(),
+  source_url: str.optional(),
+})
+const ImportSoftware = z.object({
+  id: z.string().regex(/^S[0-9]{3,}$/),
+  company_id: z.string(),
+  tool: z.string().trim().min(1).max(300),
+  category: str.optional(),
+  evidence: str.optional(),
+  source_url: str.optional(),
+})
+const ImportSource = z.object({
+  id: z.string().regex(/^R[0-9]{3,}$/),
+  company_id: z.string(),
+  title: str.optional(),
+  publisher: str.optional(),
+  date: str.optional(),
+  type: str.optional(),
+  url: str.optional(),
+})
+const ImportInteraction = z.object({
+  id: z.number().int().positive(),
+  company_id: z.string(),
+  person_id: z.preprocess((v) => (typeof v === 'string' && v.trim() ? v.trim() : null), z.string().nullable()),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  channel: z.string().min(1),
+  direction: z.string().min(1),
+  summary: str.optional(),
+  outcome: str.optional(),
+  next_step: str.optional(),
+  next_step_due: dateOrNull.optional(),
+  logged_by: str.optional(),
+})
+export const ImportFile = z.object({
+  format: z.literal(EXPORT_FORMAT),
+  version: z.literal(1),
+  companies: z.array(ImportCompany).max(5000),
+  people: z.array(ImportPerson).max(20000).default([]),
+  projects: z.array(ImportProject).max(20000).default([]),
+  software: z.array(ImportSoftware).max(20000).default([]),
+  sources: z.array(ImportSource).max(50000).default([]),
+  interactions: z.array(ImportInteraction).max(100000).default([]),
+})
+export type ImportFileT = z.infer<typeof ImportFile>
+
+export interface ImportResult {
+  mode: 'merge' | 'replace'
+  counts: Record<string, { inserted: number; updated: number }>
+  skipped: string[]
+}
+
+function fill(row: Row, fields: readonly string[]): Row {
+  const out: Row = { id: row.id }
+  for (const f of fields) {
+    const v = row[f]
+    out[f] = v === undefined ? (f === 'title_checked' ? false : f.endsWith('_due') ? null : '') : v
+  }
+  return out
+}
+
+function checkImport(file: ImportFileT): string[] {
+  const problems: string[] = []
+  const companyIds = new Set<string>()
+  for (const c of file.companies) {
+    if (companyIds.has(c.id)) problems.push(`companies: ${c.id} appears twice`)
+    companyIds.add(c.id)
+  }
+  const personCompany = new Map<string, string>()
+  const tables: [string, { id: string | number; company_id: string }[]][] = [
+    ['people', file.people],
+    ['projects', file.projects],
+    ['software', file.software],
+    ['sources', file.sources],
+    ['interactions', file.interactions],
+  ]
+  for (const [name, rows] of tables) {
+    const seen = new Set<string | number>()
+    for (const r of rows) {
+      if (seen.has(r.id)) problems.push(`${name}: ${r.id} appears twice`)
+      seen.add(r.id)
+      if (!companyIds.has(r.company_id)) problems.push(`${name}: ${r.id} names company ${r.company_id}, which is not in the file`)
+    }
+  }
+  for (const p of file.people) personCompany.set(p.id, p.company_id)
+  for (const i of file.interactions) {
+    if (i.person_id && personCompany.get(i.person_id) !== i.company_id)
+      problems.push(`interactions: ${i.id} names person ${i.person_id}, who is not at ${i.company_id} in the file`)
+  }
+  const groups: [string, Row[]][] = [
+    ['companies', file.companies as Row[]],
+    ['people', file.people as Row[]],
+    ['projects', file.projects as Row[]],
+    ['software', file.software as Row[]],
+    ['sources', file.sources as Row[]],
+    ['interactions', file.interactions as Row[]],
+  ]
+  for (const [name, rows] of groups) {
+    for (const r of rows) {
+      for (const issue of guardRecord(name, r)) problems.push(`${name} ${String(r.id)}: ${issue}`)
+    }
+  }
+  return problems
+}
+
+async function upsertRows(
+  tx: Db,
+  table: string,
+  rows: Row[],
+  fields: readonly string[],
+  updateFields: readonly string[],
+  actor: string,
+): Promise<{ inserted: number; updated: number }> {
+  if (!rows.length) return { inserted: 0, updated: 0 }
+  const cols = ['id', ...fields]
+  const conflict = updateFields.length
+    ? `do update set ${updateFields.map((f) => `${f} = excluded.${f}`).join(', ')}, updated_at = now(), updated_by = excluded.updated_by`
+    : 'do nothing'
+  const res = await tx.query<{ inserted: boolean }>(
+    `insert into ${table} (${cols.join(', ')}, updated_by)
+     select ${cols.join(', ')}, $2 from json_populate_recordset(null::${table}, $1::text::json)
+     on conflict (id) ${conflict}
+     returning (xmax = 0) as inserted`,
+    [JSON.stringify(rows.map((r) => fill(r, fields))), actor],
+  )
+  const inserted = res.filter((r) => r.inserted).length
+  return { inserted, updated: res.length - inserted }
+}
+
+export async function importData(
+  db: Db,
+  input: unknown,
+  mode: 'merge' | 'replace',
+  actor: string,
+): Promise<ImportResult> {
+  const r = ImportFile.safeParse(input)
+  if (!r.success) throw new HttpError(400, `Not a valid dashboard file: ${formatZodError(r.error)}`)
+  const file = r.data
+  const problems = checkImport(file)
+  if (problems.length) {
+    const more = problems.length > 15 ? ` (and ${problems.length - 15} more)` : ''
+    throw new HttpError(400, `Import refused: ${problems.slice(0, 15).join('; ')}${more}`)
+  }
+  const companies: Row[] = file.companies.map((c) => {
+    const { status, stage, ...rest } = c
+    return { ...rest, stage: stageFromAny(stage) ?? stageFromAny(status) ?? DEFAULT_STAGE }
+  })
+  const skipped: string[] = []
+
+  return db.tx(async (tx) => {
+    const counts: ImportResult['counts'] = {}
+    if (mode === 'replace') {
+      for (const t of ['interactions', 'software', 'sources', 'projects', 'people', 'companies']) await tx.query(`delete from ${t}`)
+    }
+    counts.companies = await upsertRows(
+      tx,
+      'companies',
+      companies,
+      COMPANY_FIELDS,
+      mode === 'replace' ? COMPANY_FIELDS : COMPANY_RESEARCH_FIELDS,
+      actor,
+    )
+    for (const table of ['people', 'projects', 'software', 'sources'] as const) {
+      const fields = CHILD_FIELDS[table]
+      const team = CHILD_TEAM_FIELDS[table]
+      const update = mode === 'replace' ? fields : fields.filter((f) => !team.includes(f))
+      counts[table] = await upsertRows(tx, table, file[table] as Row[], fields, update, actor)
+    }
+    if (mode === 'replace') {
+      if (file.interactions.length) {
+        const fields = ['company_id', 'person_id', 'date', 'channel', 'direction', 'summary', 'outcome', 'next_step', 'next_step_due', 'logged_by']
+        await tx.query(
+          `insert into interactions (id, ${fields.join(', ')})
+           select id, ${fields.join(', ')} from json_populate_recordset(null::interactions, $1::text::json)`,
+          [JSON.stringify(file.interactions.map((i) => fill(i as Row, fields)))],
+        )
+      }
+      await tx.query(`select setval(pg_get_serial_sequence('interactions', 'id'), coalesce((select max(id) from interactions), 0) + 1, false)`)
+      counts.interactions = { inserted: file.interactions.length, updated: 0 }
+    } else if (file.interactions.length) {
+      skipped.push(`${file.interactions.length} logged contacts (they are restored only with Replace)`)
+    }
+    const total = Object.values(counts).reduce((a, c) => a + c.inserted + c.updated, 0)
+    await logActivity(tx, {
+      actor,
+      action: 'import',
+      entity: 'dataset',
+      entityId: '',
+      companyId: null,
+      summary:
+        mode === 'replace'
+          ? `replaced all data from a file (${file.companies.length} companies)`
+          : `imported research (${total} rows added or refreshed)`,
+      detail: { counts, skipped: skipped.slice(0, 50) },
+    })
+    return { mode, counts, skipped }
+  })
+}
+
+export async function exportData(db: Db) {
+  return db.tx(async (tx) => {
+    const strip = (rows: Row[]) =>
+      rows.map((r) => {
+        const { created_at, updated_at, updated_by, ...rest } = r
+        void created_at
+        void updated_at
+        void updated_by
+        return rest
+      })
+    const [companies, people, projects, software, sources, interactions, activity] = await Promise.all([
+      tx.query('select * from companies order by id'),
+      tx.query('select * from people order by id'),
+      tx.query('select * from projects order by id'),
+      tx.query('select * from software order by id'),
+      tx.query('select * from sources order by id'),
+      tx.query('select * from interactions order by id'),
+      tx.query('select id, at, actor, action, entity, entity_id, company_id, summary from activity order by id'),
+    ])
+    return {
+      format: EXPORT_FORMAT,
+      version: 1 as const,
+      exported_at: new Date().toISOString(),
+      companies: strip(companies),
+      people: strip(people),
+      projects: strip(projects),
+      software: strip(software),
+      sources: strip(sources),
+      interactions: interactions.map((r) => {
+        const { created_at, updated_at, ...rest } = r
+        void created_at
+        void updated_at
+        return rest
+      }),
+      activity,
+    }
+  })
+}

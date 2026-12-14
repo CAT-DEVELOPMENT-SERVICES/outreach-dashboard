@@ -1,0 +1,124 @@
+// Pure helpers shared by the views. No React here, so they are unit-tested.
+
+import type { Company, DashboardState, Interaction, Person, Project, Software, Source } from './types'
+
+export interface CompanyIndex {
+  byId: Map<string, Company>
+  people: Map<string, Person[]>
+  projects: Map<string, Project[]>
+  software: Map<string, Software[]>
+  sources: Map<string, Source[]>
+  interactions: Map<string, Interaction[]>
+  personById: Map<string, Person>
+}
+
+function group<T extends { company_id: string }>(rows: T[]): Map<string, T[]> {
+  const m = new Map<string, T[]>()
+  for (const r of rows) {
+    const list = m.get(r.company_id)
+    if (list) list.push(r)
+    else m.set(r.company_id, [r])
+  }
+  return m
+}
+
+export function indexState(s: DashboardState): CompanyIndex {
+  return {
+    byId: new Map(s.companies.map((c) => [c.id, c])),
+    people: group(s.people),
+    projects: group(s.projects),
+    software: group(s.software),
+    sources: group(s.sources),
+    interactions: group(s.interactions),
+    personById: new Map(s.people.map((p) => [p.id, p])),
+  }
+}
+
+// Markets are stored as one text field, separated by semicolons or commas.
+export function splitList(value: string): string[] {
+  return value
+    .split(/[;,\n]/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+
+export function isOverdue(c: Pick<Company, 'next_step_due'>, todayIso: string): boolean {
+  return Boolean(c.next_step_due && c.next_step_due < todayIso)
+}
+
+export function isDueSoon(c: Pick<Company, 'next_step_due'>, todayIso: string, days = 7): boolean {
+  if (!c.next_step_due || c.next_step_due < todayIso) return false
+  const limit = new Date(`${todayIso}T00:00:00Z`)
+  limit.setUTCDate(limit.getUTCDate() + days)
+  return c.next_step_due <= limit.toISOString().slice(0, 10)
+}
+
+export function daysSince(dateIso: string | null, todayIso: string): number | null {
+  if (!dateIso) return null
+  const a = Date.parse(`${dateIso}T00:00:00Z`)
+  const b = Date.parse(`${todayIso}T00:00:00Z`)
+  if (Number.isNaN(a) || Number.isNaN(b)) return null
+  return Math.round((b - a) / 86_400_000)
+}
+
+const fold = (s: string) =>
+  s
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+
+// A company matches a search if its own fields, its people, projects or tools
+// contain every word of the query (accents and case ignored).
+export function matchesSearch(c: Company, idx: CompanyIndex, query: string): boolean {
+  const words = fold(query).split(/\s+/).filter(Boolean)
+  if (!words.length) return true
+  const hay = fold(
+    [
+      c.id,
+      c.name,
+      c.segment,
+      c.markets,
+      c.hq_city,
+      c.hq_country,
+      c.owner,
+      c.ownership,
+      c.legal_entity,
+      c.next_step,
+      ...(idx.people.get(c.id) ?? []).map((p) => `${p.name} ${p.title}`),
+      ...(idx.projects.get(c.id) ?? []).map((p) => `${p.name} ${p.city} ${p.country}`),
+      ...(idx.software.get(c.id) ?? []).map((s) => s.tool),
+    ].join(' \u0001 '),
+  )
+  return words.every((w) => hay.includes(w))
+}
+
+// Capacity as recorded (often free text with its own unit). A bare number gets
+// the unit of its power basis; the basis itself is shown next to it as a badge.
+export function capacityText(p: Pick<Project, 'capacity' | 'power_basis'>): string {
+  const cap = p.capacity.trim()
+  if (!cap || /^not public$/i.test(cap)) return 'not public'
+  if (/^[\d.,]+$/.test(cap)) {
+    const unit: Record<string, string> = {
+      'IT MW': 'MW',
+      'facility MW': 'MW',
+      MVA: 'MVA',
+      'MW (basis not stated)': 'MW',
+    }
+    return unit[p.power_basis] ? `${cap} ${unit[p.power_basis]}` : cap
+  }
+  return cap
+}
+
+// The power basis badge: IT MW, facility MW, MVA, MW (basis not stated),
+// several bases (see note) or not public. Never blank.
+export function basisLabel(p: Pick<Project, 'power_basis'>): string {
+  return p.power_basis.trim() || 'not public'
+}
+
+export function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '')
+  } catch {
+    return url
+  }
+}

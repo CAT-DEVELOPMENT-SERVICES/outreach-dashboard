@@ -1,0 +1,16 @@
+node_modules/
+.next/
+out/
+.data/
+.env
+.env.*
+!.env.example
+*.tsbuildinfo
+next-env.d.ts
+test-results/
+playwright-report/
+# Seed and export files hold named people: never commit them.
+seed/
+*.seed.json
+outreach-export-*.json
+.vercel
