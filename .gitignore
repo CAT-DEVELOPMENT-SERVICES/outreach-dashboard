@@ -10,8 +10,9 @@ next-env.d.ts
 test-results/
 playwright-report/
 # Seed, research and export files name people: never commit them. In a
-# checkout they may sit only in private/. Every JSON file at the root is
-# ignored except the project's own configuration.
+# checkout they may sit only in private/. Every JSON file, in any folder, is
+# ignored except the project's configuration and the synthetic test fixtures
+# listed here; a new fixture must be added to this list.
 private/
 research/
 seed/
@@ -19,9 +20,11 @@ seed.json
 *.seed.json
 *.research.json
 outreach-export-*.json
-/*.json
+*.json
 !/package.json
 !/package-lock.json
 !/tsconfig.json
 !/vercel.json
+!/e2e/fixture.json
+!/e2e/research-fixture.json
 .vercel

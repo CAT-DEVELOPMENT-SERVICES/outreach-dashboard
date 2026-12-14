@@ -19,6 +19,27 @@ export interface Db {
   close(): Promise<void>
 }
 
+// What this server instance last learnt about the database in the course of
+// its work: opening it, a query, or a signed-in health check. The public health
+// check reports it without a query of its own, so polling that check never
+// wakes the database. Kept on globalThis, like the connection, so every route
+// bundle of the instance shares it.
+export type DatabaseSeen = 'not checked' | 'ok' | 'unreachable'
+const seen = globalThis as unknown as { __outreachDbSeen?: DatabaseSeen }
+
+export function databaseSeen(): DatabaseSeen {
+  return seen.__outreachDbSeen ?? 'not checked'
+}
+
+export function noteDatabase(state: DatabaseSeen): void {
+  seen.__outreachDbSeen = state
+}
+
+// A Postgres error is an answer from the server (a constraint, a syntax
+// error), so the database was reached; anything else from the driver is a
+// connection that failed.
+const reached = (e: unknown) => e instanceof postgres.PostgresError
+
 
 // Timestamps come back as JavaScript dates from both drivers; the API speaks
 // ISO strings. Calendar dates are stored as text, so they are untouched.
@@ -45,12 +66,30 @@ export function postgresDb(url: string): Db {
   const wrap = (s: postgres.Sql | postgres.TransactionSql): Db => ({
     kind: 'postgres',
     async query<T>(text: string, params: unknown[] = []) {
-      const rows = (await s.unsafe(text, params as postgres.ParameterOrJSON<never>[])) as unknown as Row[]
+      let rows: Row[]
+      try {
+        rows = (await s.unsafe(text, params as postgres.ParameterOrJSON<never>[])) as unknown as Row[]
+      } catch (e) {
+        noteDatabase(reached(e) ? 'ok' : 'unreachable')
+        throw e
+      }
+      noteDatabase('ok')
       return normalise<T>([...rows])
     },
     async tx<T>(fn: (db: Db) => Promise<T>) {
       if ('savepoint' in s) return (await s.savepoint((inner) => fn(wrap(inner)))) as T
-      return (await sql.begin((inner) => fn(wrap(inner)))) as T
+      // An error before fn runs is the connection or BEGIN failing; errors
+      // from fn itself are the caller's and say nothing about the database.
+      let began = false
+      try {
+        return (await sql.begin((inner) => {
+          began = true
+          return fn(wrap(inner))
+        })) as T
+      } catch (e) {
+        if (!began) noteDatabase(reached(e) ? 'ok' : 'unreachable')
+        throw e
+      }
     },
     async close() {
       await sql.end({ timeout: 5 })
@@ -101,6 +140,12 @@ export function localDbAllowed(): boolean {
   return process.env.NODE_ENV !== 'production' || process.env.ALLOW_LOCAL_DB === '1'
 }
 
+// Whether getDb has a database to open, decided without connecting: a URL, or
+// the embedded database where it is allowed.
+export function databaseConfigured(): boolean {
+  return Boolean(databaseUrl()) || localDbAllowed()
+}
+
 type Holder = { db?: Promise<Db> }
 const holder = globalThis as unknown as { __outreachDb?: Holder }
 holder.__outreachDb ??= {}
@@ -115,10 +160,12 @@ export function getDb(): Promise<Db> {
       else if (localDbAllowed()) db = await pgliteDb(process.env.LOCAL_DB_DIR || '.data/pglite')
       else throw new ConfigError('DATABASE_URL is not set. Add a Postgres database (see README, "Deploy to Vercel").')
       await ensureSchema(db)
+      noteDatabase('ok')
       return db
     })()
-    h.db.catch(() => {
+    h.db.catch((e) => {
       h.db = undefined
+      if (!(e instanceof ConfigError)) noteDatabase('unreachable')
     })
   }
   return h.db

@@ -7,7 +7,7 @@ import {
   loginFailures,
   loginSucceeded,
 } from '@/lib/repo'
-import { freshDb } from './helpers'
+import { freshDb, onPostgres } from './helpers'
 
 // The route and the health check take their database from getDb; here it is
 // the test database, or a counting fake for the health check.
@@ -21,6 +21,9 @@ const { POST } = await import('@/app/api/login/route')
 const { GET } = await import('@/app/api/health/route')
 const { HEALTH_FAIL_MS, HEALTH_OK_MS, databaseState, health, resetHealthCache } = await import('@/lib/health')
 const { ConfigError } = await import('@/lib/config-error')
+const { databaseSeen, noteDatabase, postgresDb } = await import('@/lib/db')
+const { signSession } = await import('@/lib/auth')
+const { NextRequest } = await import('next/server')
 
 const PASSWORD = 'correct horse battery staple'
 
@@ -163,6 +166,29 @@ describe('POST /api/login', () => {
     expect(rows.filter((r) => r.bucket.startsWith('client:')).map((r) => Number(r.failures))).toEqual([1])
   })
 
+  it('a configuration error answers 503 and counts no attempt', async () => {
+    vi.stubEnv('NODE_ENV', 'production')
+    // TEAM_PASSWORD one character short of the minimum, then missing.
+    vi.stubEnv('TEAM_PASSWORD', 'elevenchars')
+    for (let i = 0; i < LOGIN_CLIENT_LIMIT + 2; i++) {
+      const res = await login(PASSWORD, '203.0.113.7')
+      expect(res.status).toBe(503)
+      expect(await res.json()).toEqual({ error: 'TEAM_PASSWORD must be at least 12 characters.' })
+    }
+    vi.stubEnv('TEAM_PASSWORD', '')
+    expect((await login(PASSWORD, '203.0.113.7')).status).toBe(503)
+    // A signing key that is too short.
+    vi.stubEnv('TEAM_PASSWORD', PASSWORD)
+    vi.stubEnv('SESSION_SECRET', 'too short')
+    expect((await login(PASSWORD, '203.0.113.7')).status).toBe(503)
+    expect(await db.query(`select 1 from login_failures`)).toHaveLength(0)
+    // Once the configuration is fixed, the same client signs in at once.
+    vi.stubEnv('SESSION_SECRET', 's'.repeat(40))
+    const res = await login(PASSWORD, '203.0.113.7')
+    expect(res.status).toBe(200)
+    expect(res.headers.get('set-cookie')).toMatch(/od_session=/)
+  })
+
   it('sends only safe pages back after sign-in', async () => {
     const res = await login(PASSWORD, '203.0.113.7', '/\t/evil.example')
     expect(await res.json()).toMatchObject({ next: '/' })
@@ -172,18 +198,26 @@ describe('POST /api/login', () => {
 describe('health check', () => {
   beforeEach(() => {
     resetHealthCache()
+    noteDatabase('not checked')
   })
 
+  // Counts both opening the database and queries on it.
   function countingDb() {
-    const calls = { n: 0 }
-    dbHolder.get = async () => ({
-      query: async () => {
-        calls.n++
-        return []
-      },
-    })
+    const calls = { n: 0, opened: 0 }
+    dbHolder.get = async () => {
+      calls.opened++
+      return {
+        query: async () => {
+          calls.n++
+          return []
+        },
+      }
+    }
     return calls
   }
+
+  const healthRequest = (cookie?: string) =>
+    new NextRequest('http://localhost/api/health', { headers: cookie ? { cookie: `od_session=${cookie}` } : {} })
 
   it('checks the database at most once a minute', async () => {
     const calls = countingDb()
@@ -229,19 +263,99 @@ describe('health check', () => {
     expect(calls.n).toBe(1)
   })
 
-  it('the endpoint reuses the cached result and says only set or missing for the password', async () => {
+  it('the public answer runs no database query, however often it is called', async () => {
     const calls = countingDb()
     vi.stubEnv('TEAM_PASSWORD', PASSWORD)
+    for (let i = 0; i < 20; i++) {
+      const res = await GET(healthRequest())
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({ ok: true, password: 'set', database: 'not checked' })
+    }
+    expect(calls).toEqual({ n: 0, opened: 0 })
+    // A cookie that is not a valid session gets the public answer too.
+    expect(await (await GET(healthRequest('not-a-session'))).json()).toMatchObject({ database: 'not checked' })
+    expect(calls).toEqual({ n: 0, opened: 0 })
+  })
+
+  it('the public answer reports what the instance last saw of the database', async () => {
+    const calls = countingDb()
+    vi.stubEnv('TEAM_PASSWORD', PASSWORD)
+    noteDatabase('unreachable')
+    const down = await GET(healthRequest())
+    expect(down.status).toBe(503)
+    expect(await down.json()).toEqual({ ok: false, password: 'set', database: 'unreachable' })
+    noteDatabase('ok')
+    expect(await (await GET(healthRequest())).json()).toEqual({ ok: true, password: 'set', database: 'ok' })
+    expect(calls).toEqual({ n: 0, opened: 0 })
+  })
+
+  it('a signed-in request gets a live check, cached, which the public answer then reports', async () => {
+    const calls = countingDb()
+    vi.stubEnv('TEAM_PASSWORD', PASSWORD)
+    vi.stubEnv('SESSION_SECRET', 's'.repeat(40))
+    const token = await signSession('Alex Martin')
     for (let i = 0; i < 5; i++) {
-      const res = await GET()
+      const res = await GET(healthRequest(token))
       expect(res.status).toBe(200)
       expect(await res.json()).toEqual({ ok: true, password: 'set', database: 'ok' })
     }
     expect(calls.n).toBe(1)
+    expect(databaseSeen()).toBe('ok')
+    expect(await (await GET(healthRequest())).json()).toMatchObject({ database: 'ok' })
+    expect(calls.n).toBe(1)
+  })
+
+  it('says not configured without a database URL, and only set or missing for the password', async () => {
+    const calls = countingDb()
+    vi.stubEnv('TEAM_PASSWORD', PASSWORD)
     vi.stubEnv('NODE_ENV', 'production')
+    vi.stubEnv('DATABASE_URL', '')
+    vi.stubEnv('POSTGRES_URL', '')
+    vi.stubEnv('ALLOW_LOCAL_DB', '')
+    expect(await health()).toEqual({ ok: false, password: 'set', database: 'not configured' })
+    expect(await health({ live: true })).toEqual({ ok: false, password: 'set', database: 'not configured' })
+    vi.stubEnv('DATABASE_URL', 'postgres://user@db.invalid/outreach')
+    expect(await health()).toEqual({ ok: true, password: 'set', database: 'not checked' })
     vi.stubEnv('TEAM_PASSWORD', 'short')
-    expect(await health()).toEqual({ ok: false, password: 'missing', database: 'ok' })
+    expect(await health()).toEqual({ ok: false, password: 'missing', database: 'not checked' })
     vi.stubEnv('TEAM_PASSWORD', '')
-    expect(await health()).toEqual({ ok: false, password: 'missing', database: 'ok' })
+    expect(await health()).toEqual({ ok: false, password: 'missing', database: 'not checked' })
+    expect(calls).toEqual({ n: 0, opened: 0 })
+  })
+})
+
+describe('what the instance last saw of the database', () => {
+  beforeEach(() => {
+    noteDatabase('not checked')
+  })
+
+  it('a connection that fails is noted as unreachable', async () => {
+    // Port 1 on this machine refuses connections at once.
+    const db = postgresDb('postgres://nobody@127.0.0.1:1/none')
+    await expect(db.query('select 1')).rejects.toThrow()
+    expect(databaseSeen()).toBe('unreachable')
+    noteDatabase('not checked')
+    await expect(db.tx(async () => 'never runs')).rejects.toThrow()
+    expect(databaseSeen()).toBe('unreachable')
+    await db.close()
+  })
+
+  it.skipIf(!onPostgres)('a query, or an error the server answers with, is noted as ok', async () => {
+    const db = postgresDb(process.env.TEST_DATABASE_URL!)
+    await db.query('select 1')
+    expect(databaseSeen()).toBe('ok')
+    noteDatabase('unreachable')
+    await expect(db.query('select * from no_such_table')).rejects.toThrow()
+    expect(databaseSeen()).toBe('ok')
+    // An error from the caller's own work inside a transaction says nothing
+    // about the database.
+    noteDatabase('not checked')
+    await expect(
+      db.tx(async () => {
+        throw new Error('the caller failed')
+      }),
+    ).rejects.toThrow('the caller failed')
+    expect(databaseSeen()).toBe('not checked')
+    await db.close()
   })
 })

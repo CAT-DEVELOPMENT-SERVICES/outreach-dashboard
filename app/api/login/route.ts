@@ -9,6 +9,7 @@ import {
   safeNext,
   sessionCookieOptions,
   signSession,
+  teamPassword,
 } from '@/lib/auth'
 import { getDb } from '@/lib/db'
 import { errorResponse, readJson } from '@/lib/http'
@@ -27,9 +28,13 @@ export async function POST(req: Request) {
       const domains = allowedDomains().map((d) => `@${d}`).join(' or ')
       throw new HttpError(403, `Use your ${domains} work email address.`)
     }
+    // A missing or short TEAM_PASSWORD, or a bad signing key, answers 503
+    // here, before the attempt is counted: no password was wrong, so nobody
+    // should be locked out once the configuration is fixed.
+    teamPassword()
+    const client = await clientKey(req.headers)
     // Counted before the password is compared; refused past the limits.
     const db = await getDb()
-    const client = await clientKey(req.headers)
     const attempt = await beginLoginAttempt(db, client)
     if (!attempt.allowed) {
       const minutes = Math.ceil(attempt.retryAfter / 60)

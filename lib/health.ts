@@ -1,13 +1,16 @@
-// The public health check. It says whether the deployment is configured, never
-// with what. The database is checked at most once a minute per server instance
-// (every 10 seconds after a failure), so calling the endpoint often neither
-// loads the database nor opens a connection per request.
+// The health check. It says whether the deployment is configured, never with
+// what. Anyone may call it, so its public answer runs no query: it reports what
+// this server instance last saw of the database in its own work ("not
+// checked" until it has used it). Polling the public check therefore neither
+// loads the database nor keeps Neon's compute awake. A signed-in request also
+// gets a live check, made at most once a minute per instance (every 10 seconds
+// after a failure).
 
 import { teamPassword } from './auth'
 import { ConfigError } from './config-error'
-import { getDb } from './db'
+import { databaseConfigured, databaseSeen, getDb, noteDatabase } from './db'
 
-export type DatabaseState = 'ok' | 'not configured' | 'unreachable'
+export type DatabaseState = 'ok' | 'not configured' | 'unreachable' | 'not checked'
 
 export const HEALTH_OK_MS = 60_000
 export const HEALTH_FAIL_MS = 10_000
@@ -28,8 +31,9 @@ async function probeDatabase(): Promise<DatabaseState> {
   }
 }
 
-// The database state, from the cache while it is fresh. Requests that arrive
-// while a check runs share it.
+// The live database state, from the cache while it is fresh. Requests that
+// arrive while a check runs share it. The result also becomes what the public
+// check reports.
 export async function databaseState(
   opts: { now?: () => number; probe?: () => Promise<DatabaseState> } = {},
 ): Promise<DatabaseState> {
@@ -40,17 +44,27 @@ export async function databaseState(
   const entry = { until: Infinity, state }
   cached = entry
   const result = await state
-  if (cached === entry) entry.until = started + (result === 'ok' ? HEALTH_OK_MS : HEALTH_FAIL_MS)
+  if (cached === entry) {
+    entry.until = started + (result === 'ok' ? HEALTH_OK_MS : HEALTH_FAIL_MS)
+    if (result === 'ok' || result === 'unreachable') noteDatabase(result)
+  }
   return result
 }
 
-export async function health(opts: Parameters<typeof databaseState>[0] = {}) {
+// `live` only for a signed-in request: everyone else gets what the instance
+// already knows. "not checked" is not a failure: the instance has simply not
+// needed the database yet.
+export async function health(opts: Parameters<typeof databaseState>[0] & { live?: boolean } = {}) {
   let password: 'set' | 'missing' = 'set'
   try {
     teamPassword()
   } catch {
     password = 'missing'
   }
-  const database = await databaseState(opts)
-  return { ok: password === 'set' && database === 'ok', password, database }
+  const database: DatabaseState = !databaseConfigured()
+    ? 'not configured'
+    : opts.live
+      ? await databaseState(opts)
+      : databaseSeen()
+  return { ok: password === 'set' && (database === 'ok' || database === 'not checked'), password, database }
 }

@@ -45,8 +45,12 @@ export default function LoginForm({ next, domains }: { next: string; domains: st
     }
   }
 
+  // method="post": a submit before the script has loaded (a password manager
+  // that submits at once, Enter on a slow connection) is a plain form post to
+  // this page, which only shows the form again. Without it the browser would
+  // send the fields in the address, password included.
   return (
-    <form className="card login-card stack" onSubmit={submit} aria-labelledby="login-title">
+    <form method="post" className="card login-card stack" onSubmit={submit} aria-labelledby="login-title">
       <div className="brand" style={{ color: 'var(--ink)' }}>
         <span className="brand-mark" style={{ color: '#fff' }} aria-hidden>
           C

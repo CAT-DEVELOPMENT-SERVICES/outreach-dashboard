@@ -68,6 +68,31 @@ test('the work email is not kept in the browser', async ({ page }) => {
   expect(kept).toEqual([])
 })
 
+test('a sign-in sent before the script runs keeps the password out of the address', async ({ browser }) => {
+  // Without JavaScript the browser submits the form itself, as it would before
+  // the page has loaded its script. It must post, never put fields in the URL.
+  const context = await browser.newContext({ javaScriptEnabled: false })
+  const page = await context.newPage()
+  await page.goto('/login?next=%2Fimport')
+  await page.getByLabel('Work email').fill('nojs.user@catdev.org')
+  await page.getByLabel('Team password').fill(PASSWORD)
+  const [sent] = await Promise.all([
+    page.waitForRequest((r) => r.isNavigationRequest() && r.url().includes('/login')),
+    page.getByLabel('Team password').press('Enter'),
+  ])
+  await page.waitForLoadState('load')
+  expect(sent.method()).toBe('POST')
+  expect((await sent.response())?.status()).toBe(200)
+  for (const url of [sent.url(), page.url()]) {
+    expect(url).not.toMatch(/password|email=/i)
+    expect(new URL(url).search).toBe('?next=%2Fimport')
+  }
+  // The page only shows the form again; nobody is signed in.
+  await expect(page.getByLabel('Team password')).toHaveValue('')
+  expect((await context.cookies()).map((c) => c.name)).not.toContain('od_session')
+  await context.close()
+})
+
 test('outreach journey', async ({ page, browser }) => {
   await signIn(page, 'e2e.tester@catdev.org')
   await expect(page.getByTitle('Signed in as')).toHaveText('E2e Tester')
