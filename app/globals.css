@@ -9,7 +9,7 @@
   --line-strong: #cdd2da;
   --ink: #111827;
   --ink-2: #374151;
-  --muted: #6b7280;
+  --muted: #646b78; /* 4.9:1 on --bg, AA for small text */
   --navy: #0f1e36;
   --navy-2: #172a4a;
   --accent: #2563eb;
@@ -280,7 +280,7 @@ h3 {
 }
 .badge-accent {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: #1d4ed8; /* 5.8:1 on --accent-soft; --accent itself is 4.5:1 */
 }
 .badge-unknown {
   background: var(--unknown-soft);
@@ -413,11 +413,67 @@ h3 {
   min-width: 0;
 }
 
+/* Narrower screens: the top bar wraps and search takes its own row. */
+@media (max-width: 1180px) {
+  .topbar {
+    height: auto;
+    min-height: var(--header-h);
+    flex-wrap: wrap;
+    row-gap: 8px;
+    padding: 10px 16px;
+  }
+  .topbar .input {
+    order: 10;
+    flex: 1 1 100%;
+    max-width: none;
+  }
+}
+/* Phones: the bar scrolls away with the page, the views fill a row of their
+   own and the signed-in name is left out (it is on the Sign out button's row). */
+@media (max-width: 640px) {
+  .topbar {
+    position: static;
+    gap: 8px;
+    padding: 10px 12px;
+  }
+  .topbar .tabs {
+    order: 9;
+    flex: 1 1 100%;
+  }
+  .topbar .tab {
+    flex: 1;
+    padding: 0 6px;
+  }
+  .topbar .who {
+    display: none;
+  }
+  .main {
+    padding: 12px 12px 20px;
+  }
+}
+
 /* Stats bar */
 .stats {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 10px;
+}
+/* Phones: one compact row that scrolls sideways instead of a screen of cards. */
+@media (max-width: 640px) {
+  .stats {
+    display: flex;
+    overflow-x: auto;
+    gap: 8px;
+    padding-bottom: 2px;
+  }
+  .stats .stat {
+    flex: 0 0 auto;
+    min-width: 112px;
+    padding: 8px 10px;
+  }
+  .stats .stat-value {
+    font-size: 18px;
+  }
 }
 .stat {
   padding: 10px 14px;

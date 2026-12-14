@@ -7,33 +7,53 @@ import path from 'node:path'
 
 const PASSWORD = 'e2e-team-password-long'
 
-async function signIn(page: Page, name: string) {
+async function signIn(page: Page, email: string) {
   await page.goto('/')
   await expect(page).toHaveURL(/\/login/)
-  await page.getByLabel('Your name').fill(name)
+  await page.getByLabel('Work email').fill(email)
   await page.getByLabel('Team password').fill(PASSWORD)
   await page.getByRole('button', { name: 'Sign in' }).click()
   await expect(page).toHaveURL(/\/$|\/\?/)
 }
 
+test('only @catdev.org work emails are accepted', async ({ page }) => {
+  await page.goto('/login')
+  await page.getByLabel('Work email').fill('someone@catdev.org.example.com')
+  await page.getByLabel('Team password').fill(PASSWORD)
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page.getByRole('alert').filter({ hasText: '@catdev.org' })).toBeVisible()
+  await expect(page).toHaveURL(/\/login/)
+})
+
 test('wrong password is refused', async ({ page }) => {
   await page.goto('/login')
-  await page.getByLabel('Your name').fill('Someone')
+  await page.getByLabel('Work email').fill('someone@catdev.org')
   await page.getByLabel('Team password').fill('not the password')
   await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('alert')).toContainText('Wrong password')
+  await expect(page.getByRole('alert').filter({ hasText: 'Wrong password' })).toBeVisible()
+  await expect(page).toHaveURL(/\/login/)
 })
 
 test('outreach journey', async ({ page, browser }) => {
-  await signIn(page, 'E2E Tester')
-  await expect(page.getByText('No companies yet')).toBeVisible()
+  await signIn(page, 'e2e.tester@catdev.org')
+  await expect(page.getByTitle('Signed in as')).toHaveText('E2e Tester')
+  await expect(page.getByText('No developers yet')).toBeVisible()
 
-  // Import the synthetic research file.
+  // Import the synthetic starting file.
   await page.goto('/import')
   await page.locator('input[type=file]').setInputFiles(path.join(__dirname, 'fixture.json'))
   await expect(page.getByText(/3\b/).first()).toBeVisible()
   await page.getByRole('button', { name: /^import/i }).click()
   await expect(page.getByText(/inserted/i).first()).toBeVisible()
+
+  // Add developers from a synthetic research file: one new, one already there.
+  await page.locator('input[type=file]').setInputFiles(path.join(__dirname, 'research-fixture.json'))
+  await expect(page.getByText('Research file', { exact: false }).first()).toBeVisible()
+  await page.getByRole('button', { name: 'Add developers' }).click()
+  await expect(page.getByRole('heading', { name: /developers added/ })).toBeVisible()
+  await expect(page.getByRole('row', { name: /New developers\s*1/ })).toBeVisible()
+  await expect(page.getByRole('row', { name: /Already on the dashboard\s*1/ })).toBeVisible()
+  await expect(page.getByRole('row', { name: /Projects added\s*3/ })).toBeVisible()
 
   // Board shows the companies in Need to contact.
   await page.goto('/')
@@ -55,7 +75,7 @@ test('outreach journey', async ({ page, browser }) => {
   // A teammate in another browser sees the move without reloading.
   const other = await browser.newContext()
   const mate = await other.newPage()
-  await signIn(mate, 'Teammate')
+  await signIn(mate, 'teammate@catdev.org')
   await expect(mate.locator('[data-stage="contacted"]').getByRole('button', { name: /Alpha Data Centres/ })).toBeVisible()
 
   // Open Beta, log a contact; the first outbound contact moves it to Contacted.
@@ -81,6 +101,16 @@ test('outreach journey', async ({ page, browser }) => {
 
   await page.keyboard.press('Escape')
   await expect(drawer).toBeHidden()
+
+  // Add one developer by hand; it opens in the drawer.
+  await page.getByRole('button', { name: 'Add developer' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Add developer' })
+  await dialog.getByLabel(/^Name/).fill('Epsilon Edge')
+  await dialog.getByRole('button', { name: 'Add developer' }).click()
+  await expect(page.getByRole('dialog', { name: /Epsilon Edge/ })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('[data-stage="need_to_contact"]').getByRole('button', { name: /Epsilon Edge/ })).toBeVisible()
+  await expect(page.locator('[data-stage="need_to_contact"]').getByRole('button', { name: /Delta Hyperscale/ })).toBeVisible()
 
   // Graph renders a canvas.
   await page.getByRole('tab', { name: 'Graph' }).click()

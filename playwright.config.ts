@@ -26,7 +26,8 @@ export default defineConfig({
       ALLOW_LOCAL_DB: '1',
       LOCAL_DB_DIR: DB_DIR,
       TEAM_PASSWORD: 'e2e-team-password-long',
-      SESSION_SECRET: 'e2e-session-secret-at-least-thirty-two-characters',
+      // No SESSION_SECRET: the server creates its signing key in the database,
+      // as it does on Vercel unless one is set.
       NEXT_TELEMETRY_DISABLED: '1',
     },
   },

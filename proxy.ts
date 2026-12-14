@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { AuthConfigError, SESSION_COOKIE, verifySession } from './lib/auth'
+import { ConfigError } from './lib/config-error'
 
 // Every page and API route needs a valid session, except the login page, the
 // login endpoint and the health check. Writes must come from this site.
@@ -32,7 +33,7 @@ export async function proxy(req: NextRequest) {
   try {
     user = await verifySession(req.cookies.get(SESSION_COOKIE)?.value)
   } catch (e) {
-    if (e instanceof AuthConfigError) {
+    if (e instanceof AuthConfigError || e instanceof ConfigError) {
       const msg = `Not configured: ${e.message} See README, "Deploy to Vercel".`
       return isApi ? NextResponse.json({ error: msg }, { status: 503 }) : new NextResponse(msg, { status: 503 })
     }

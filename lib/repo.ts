@@ -216,6 +216,18 @@ function setClause(fields: string[], startAt: number): string {
 
 // ---------------------------------------------------------------- reads
 
+// The key that signs sign-in cookies when SESSION_SECRET is not set: created
+// once at random and kept in the database, never shown to anyone. It is server
+// configuration, not a change to outreach data, so it records no activity row.
+export async function sessionKey(db: Db): Promise<string> {
+  return db.tx(async (tx) => {
+    const fresh = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('')
+    await tx.query(`insert into meta(key, value) values ('session_key', $1) on conflict (key) do nothing`, [fresh])
+    const rows = await tx.query(`select value from meta where key = 'session_key'`)
+    return String(rows[0].value)
+  })
+}
+
 export async function getVersion(db: Db): Promise<number> {
   const rows = await db.query<{ v: number }>('select coalesce(max(id), 0)::int as v from activity')
   return rows[0]?.v ?? 0
@@ -663,6 +675,9 @@ export async function importData(
   const r = ImportFile.safeParse(input)
   if (!r.success) throw new HttpError(400, `Not a valid dashboard file: ${formatZodError(r.error)}`)
   const file = r.data
+  if (mode === 'replace' && file.companies.length === 0) {
+    throw new HttpError(400, 'This file holds no companies, so replacing would empty the dashboard. Nothing was changed.')
+  }
   const problems = checkImport(file)
   if (problems.length) {
     const more = problems.length > 15 ? ` (and ${problems.length - 15} more)` : ''

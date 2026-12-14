@@ -1,13 +1,16 @@
 'use client'
 
 // Import and export page. Export is a plain download of /api/export. Import
-// reads a dashboard file in the browser, checks its format and size, shows
-// what it holds, and sends it to /api/import in Merge or Replace mode. The
-// server validates every row again and refuses personal contact details; its
-// message is shown as it is.
+// reads a file in the browser, checks its format and size, shows what it
+// holds, and sends it to /api/import: a dashboard file (backup or starting
+// file) in Merge or Replace mode, a research file (docs/research.md) in
+// research mode, which adds developers. The server validates every row again
+// and refuses personal contact details; its message is shown as it is.
 
 import { useId, useRef, useState, type ChangeEvent, type FormEvent, type MouseEvent } from 'react'
 import { api, ApiError, type ImportResult } from '@/lib/client'
+import type { ResearchImportResult } from '@/lib/repo'
+import { isResearchFile } from '@/lib/research'
 import { formatDate } from './ui'
 import styles from './ImportExport.module.css'
 
@@ -35,17 +38,46 @@ type TableKey = (typeof TABLES)[number]['key']
 
 export interface LoadedFile {
   name: string
+  // dashboard: a backup or starting file; research: new developers (docs/research.md).
+  kind: 'dashboard' | 'research'
   exportedAt: string | null
   counts: Record<TableKey, number>
   history: number
   sendBytes: number
-  data: Record<string, unknown>
+  data: unknown
 }
 
 export type CheckedFile = { ok: true; file: LoadedFile } | { ok: false; error: string }
 
 const mb = (bytes: number) => `${Number((bytes / 1_000_000).toFixed(1))} MB`
 const n = (v: number) => v.toLocaleString('en-GB')
+
+const len = (v: unknown) => (Array.isArray(v) ? v.length : 0)
+
+// A research file: a list of developers, or { companies: [...] }, each with a
+// "company" name and no dashboard id. The server checks every field again.
+function checkResearchFile(parsed: unknown, name: string): CheckedFile {
+  const list = (Array.isArray(parsed) ? parsed : (parsed as { companies: unknown[] }).companies) as Record<string, unknown>[]
+  const sum = (f: (c: Record<string, unknown>) => number) => list.reduce((a, c) => a + (c && typeof c === 'object' ? f(c) : 0), 0)
+  const counts: Record<TableKey, number> = {
+    companies: list.length,
+    people: sum((c) => len(c.leadership)),
+    projects: sum((c) => len(c.completed) + len(c.pipeline)),
+    software: sum((c) => len(c.software)),
+    sources: sum((c) => len(c.sources)),
+    interactions: 0,
+  }
+  const sendBytes = new TextEncoder().encode(JSON.stringify({ mode: 'research', data: list })).length
+  if (sendBytes > MAX_SEND_BYTES) {
+    return {
+      ok: false,
+      error: `${name} holds ${mb(sendBytes)} of data to import; the server accepts up to ${mb(MAX_SEND_BYTES)} in one import. Split it into smaller research files.`,
+    }
+  }
+  return { ok: true, file: { name, kind: 'research', exportedAt: null, counts, history: 0, sendBytes, data: list } }
+}
+
+const KINDS = `a backup from this page, a starting file in the same format, or a research file (docs/research.md)`
 
 // Pure check of a file's text: JSON, format, version, lists, and the size of
 // the request it would make. Only the tables the server imports are kept.
@@ -54,21 +86,22 @@ export function checkDashboardFile(text: string, name: string): CheckedFile {
   try {
     parsed = JSON.parse(text)
   } catch {
-    return { ok: false, error: `${name} is not valid JSON. Choose a backup downloaded from this page or a seed file in the same format.` }
+    return { ok: false, error: `${name} is not valid JSON. Choose ${KINDS}.` }
   }
+  if (isResearchFile(parsed)) return checkResearchFile(parsed, name)
   if (Array.isArray(parsed)) {
     return {
       ok: false,
-      error: `${name} is a list, not a dashboard file. This page imports "${FORMAT}" files only (a backup from this page or a seed file).`,
+      error: `${name} is a list, but not of developers: each entry of a research file needs a "company" name. This page imports ${KINDS}.`,
     }
   }
   if (!parsed || typeof parsed !== 'object') {
-    return { ok: false, error: `${name} is not a dashboard file. This page imports "${FORMAT}" files only.` }
+    return { ok: false, error: `${name} is not a file this page reads. It imports ${KINDS}.` }
   }
   const obj = parsed as Record<string, unknown>
   if (obj.format !== FORMAT) {
     const stated = typeof obj.format === 'string' ? `its format is "${obj.format}"` : 'it states no format'
-    return { ok: false, error: `${name} is not a dashboard file: ${stated}. This page imports "${FORMAT}" files only.` }
+    return { ok: false, error: `${name} is not a dashboard file: ${stated}. This page imports ${KINDS}.` }
   }
   if (obj.version !== 1) {
     const v = typeof obj.version === 'number' || typeof obj.version === 'string' ? String(obj.version) : 'not stated'
@@ -103,6 +136,7 @@ export function checkDashboardFile(text: string, name: string): CheckedFile {
     ok: true,
     file: {
       name,
+      kind: 'dashboard',
       exportedAt: typeof obj.exported_at === 'string' ? obj.exported_at : null,
       counts,
       history: Array.isArray(obj.activity) ? obj.activity.length : 0,
@@ -146,6 +180,7 @@ export default function ImportExport() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<ImportResult | null>(null)
+  const [added, setAdded] = useState<ResearchImportResult | null>(null)
   const readSeq = useRef(0)
 
   // Forgets the loaded file and cancels any read still running. A later read
@@ -157,6 +192,7 @@ export default function ImportExport() {
     setReading(false)
     setError(null)
     setResult(null)
+    setAdded(null)
     setConfirm('')
   }
 
@@ -197,8 +233,11 @@ export default function ImportExport() {
     if (m !== 'replace') setConfirm('')
   }
 
-  const confirmed = mode === 'merge' || confirm === 'REPLACE'
-  const canSubmit = Boolean(file) && !busy && !reading && confirmed
+  const research = file?.kind === 'research'
+  const confirmed = research || mode === 'merge' || confirm === 'REPLACE'
+  // Replacing everything with a file that holds no companies would empty the dashboard.
+  const emptyReplace = !research && mode === 'replace' && file !== null && file.counts.companies === 0
+  const canSubmit = Boolean(file) && !busy && !reading && confirmed && !emptyReplace
 
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -206,13 +245,18 @@ export default function ImportExport() {
     setBusy(true)
     setError(null)
     setResult(null)
+    setAdded(null)
     try {
-      const res = await api<ImportResult>('POST', '/api/import', {
-        mode,
-        data: file.data,
-        confirm: mode === 'replace' ? confirm : undefined,
-      })
-      setResult(res)
+      if (file.kind === 'research') {
+        setAdded(await api<ResearchImportResult>('POST', '/api/import', { mode: 'research', data: file.data }))
+      } else {
+        const res = await api<ImportResult>('POST', '/api/import', {
+          mode,
+          data: file.data,
+          confirm: mode === 'replace' ? confirm : undefined,
+        })
+        setResult(res)
+      }
       setConfirm('')
     } catch (err) {
       // A server answer comes back as ApiError with the server's own message.
@@ -271,7 +315,7 @@ export default function ImportExport() {
           <form className="stack" onSubmit={onSubmit} noValidate>
             <div>
               <label className={styles.fieldLabel} htmlFor={id('file')}>
-                Dashboard file (JSON)
+                File to import (JSON)
               </label>
               <input
                 id={id('file')}
@@ -284,8 +328,8 @@ export default function ImportExport() {
                 aria-describedby={id('file-hint')}
               />
               <p id={id('file-hint')} className={`muted small ${styles.hint}`}>
-                A backup from this page, or a seed file in the same format. Up to {mb(MAX_SEND_BYTES)} of data; the change history
-                in a backup is not counted.
+                A backup from this page, the starting file, or a research file of new developers (format in docs/research.md). Up to{' '}
+                {mb(MAX_SEND_BYTES)} of data; the change history in a backup is not counted.
               </p>
             </div>
 
@@ -303,7 +347,7 @@ export default function ImportExport() {
             {file && (
               <div className={styles.preview}>
                 <p className="small">
-                  <span className="muted">File </span>
+                  <span className="muted">{research ? 'Research file ' : 'File '}</span>
                   <strong className="mono">{file.name}</strong>
                   {file.exportedAt && <span className="muted">, exported {formatDate(file.exportedAt)}</span>}
                 </p>
@@ -318,9 +362,9 @@ export default function ImportExport() {
                     </tr>
                   </thead>
                   <tbody>
-                    {TABLES.map((t) => (
+                    {TABLES.filter((t) => !(research && t.key === 'interactions')).map((t) => (
                       <tr key={t.key}>
-                        <th scope="row">{t.label}</th>
+                        <th scope="row">{research && t.key === 'companies' ? 'Developers' : t.label}</th>
                         <td className={styles.num}>{n(file.counts[t.key])}</td>
                       </tr>
                     ))}
@@ -335,6 +379,13 @@ export default function ImportExport() {
               </div>
             )}
 
+            {research ? (
+              <p className={`small ${styles.hint}`}>
+                <strong>Add developers.</strong> Each developer not yet on the dashboard is added under Need to contact. A developer
+                already here (same name or website) keeps its stage, owner, notes and contact log; only the people, projects, tools and
+                sources it lacks are added. Nothing is deleted.
+              </p>
+            ) : (
             <fieldset className={styles.fieldset}>
               <legend className={styles.legend}>Mode</legend>
               {MODES.map((m) => {
@@ -366,8 +417,9 @@ export default function ImportExport() {
                 )
               })}
             </fieldset>
+            )}
 
-            {mode === 'replace' && (
+            {!research && mode === 'replace' && (
               <div className={styles.confirm}>
                 <label className={styles.fieldLabel} htmlFor={id('confirm')}>
                   Type REPLACE to confirm
@@ -387,16 +439,72 @@ export default function ImportExport() {
             )}
 
             <div className={styles.actions}>
-              <button type="submit" className={mode === 'replace' ? 'btn btn-danger' : 'btn btn-primary'} disabled={!canSubmit}>
-                {busy ? 'Importing...' : mode === 'replace' ? 'Import and replace everything' : 'Import and merge'}
+              <button
+                type="submit"
+                className={!research && mode === 'replace' ? 'btn btn-danger' : 'btn btn-primary'}
+                disabled={!canSubmit}
+              >
+                {busy
+                  ? 'Importing...'
+                  : research
+                    ? 'Add developers'
+                    : mode === 'replace'
+                      ? 'Import and replace everything'
+                      : 'Import and merge'}
               </button>
               {!file && !reading && <span className="muted small">Choose a file first.</span>}
-              {file && !confirmed && <span className="muted small">Type REPLACE above to enable.</span>}
+              {emptyReplace && <span className="muted small">This file holds no companies, so it cannot replace the data.</span>}
+              {file && !emptyReplace && !confirmed && <span className="muted small">Type REPLACE above to enable.</span>}
             </div>
           </form>
 
           <div className={styles.live} aria-live="polite">
             {busy && <p className={styles.status}>Importing...</p>}
+            {added && (
+              <div className={styles.result}>
+                <h3>Import finished: developers added</h3>
+                <table className={`table ${styles.compact}`}>
+                  <caption className="sr-only">What the research file added</caption>
+                  <tbody>
+                    <tr>
+                      <th scope="row">New developers</th>
+                      <td className={styles.num}>{n(added.companies.created.length)}</td>
+                    </tr>
+                    <tr>
+                      <th scope="row">Already on the dashboard</th>
+                      <td className={styles.num}>{n(added.companies.matched.length)}</td>
+                    </tr>
+                    <tr>
+                      <th scope="row">People added</th>
+                      <td className={styles.num}>{n(added.added.people)}</td>
+                    </tr>
+                    <tr>
+                      <th scope="row">Projects added</th>
+                      <td className={styles.num}>{n(added.added.projects)}</td>
+                    </tr>
+                    <tr>
+                      <th scope="row">Software tools added</th>
+                      <td className={styles.num}>{n(added.added.software)}</td>
+                    </tr>
+                    <tr>
+                      <th scope="row">Sources added</th>
+                      <td className={styles.num}>{n(added.added.sources)}</td>
+                    </tr>
+                  </tbody>
+                </table>
+                {(added.skipped_duplicates > 0 || added.skipped_unnamed > 0) && (
+                  <p className="muted small">
+                    Not added: {n(added.skipped_duplicates)} already present
+                    {added.skipped_unnamed > 0 ? `, ${n(added.skipped_unnamed)} with no name or title` : ''}.
+                  </p>
+                )}
+                <div className={styles.actions}>
+                  <a className="btn btn-primary" href="/">
+                    Open the dashboard
+                  </a>
+                </div>
+              </div>
+            )}
             {result && (
               <div className={styles.result}>
                 <h3>Import finished: {result.mode === 'replace' ? 'all data replaced from the file' : 'research merged'}</h3>
@@ -458,9 +566,9 @@ export default function ImportExport() {
         <section className={`card ${styles.section}`} aria-labelledby={id('source')}>
           <h2 id={id('source')}>Where the data comes from</h2>
           <p className="muted small">
-            The first load comes from the research tracker (Google Sheet). After that, this dashboard is the record of outreach; the
-            sheet is a research snapshot. To refresh research later, export the sheet to the same file format and import it with
-            Merge.
+            The first load is the starting file: the research tracker (Google Sheet) plus the developers found in Cat Development&apos;s
+            market model. After that, this dashboard is the record of outreach and the sheet is a research snapshot. To add one
+            developer, use Add developer on the dashboard; to add several, import a research file (format in docs/research.md).
           </p>
         </section>
       </main>

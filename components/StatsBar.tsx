@@ -13,7 +13,7 @@ export default function StatsBar({ state, todayIso }: { state: DashboardState; t
   const c = state.companies
   const since = weekAgo(todayIso)
   const stats = [
-    { label: 'Companies', value: c.length },
+    { label: 'Developers', value: c.length },
     { label: 'Need to contact', value: c.filter((x) => x.stage === 'need_to_contact').length },
     { label: 'In play', value: c.filter((x) => IN_PLAY.has(x.stage)).length, hint: 'Contacted to pilot' },
     { label: 'Contacts logged', value: state.interactions.length },

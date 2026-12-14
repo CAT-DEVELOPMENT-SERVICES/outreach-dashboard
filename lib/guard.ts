@@ -8,7 +8,9 @@ const EMAIL = /[A-Z0-9._%+'-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi
 const PROFILE = /linkedin\.com\/(?:in|pub)\//i
 // A run of digits with common separators, 9 to 15 digits, starting the way
 // phone numbers do (+, 00 or 0). Years, dates, capacities and company numbers
-// do not start that way, which keeps false alarms low.
+// do not start that way, which keeps false alarms low. A run starting 000 is
+// never a phone number (no country code starts with 0) but is how French ICPE
+// installation numbers are written, so it is not flagged.
 const PHONE_CANDIDATE = /(?:\+|\(0|\b0)[\d\s().\/-]{7,}\d/g
 
 const ROLE_LOCAL =
@@ -31,6 +33,7 @@ export function findPersonalData(text: string, opts: GuardOptions = {}): string[
     const withoutLinks = text.replace(/\b(?:https?:\/\/|www\.)\S+/gi, ' ')
     for (const m of withoutLinks.matchAll(PHONE_CANDIDATE)) {
       const digits = m[0].replace(/\D/g, '')
+      if (!m[0].startsWith('+') && digits.startsWith('000')) continue
       if (digits.length >= 9 && digits.length <= 15) {
         issues.push(`a phone number (${mask(m[0].trim())})`)
       }

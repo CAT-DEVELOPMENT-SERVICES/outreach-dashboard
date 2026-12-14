@@ -116,6 +116,14 @@ function gravity(strength: number) {
 // New render objects for a changed graph; nodes keep the place they had.
 function toRenderData(g: GraphData, prev: RenderData | null): RenderData {
   const nodes = carryPositions<GraphNode>(g.nodes, prev?.nodes ?? null, g.links)
+  for (const n of nodes) {
+    if (n.id === HUB_ID) continue
+    // Only the hub stays pinned. Any other node has a pin only while it is being
+    // dragged, and the drag keeps moving the old object, so a copied pin would
+    // hold the new node in place for good.
+    delete n.fx
+    delete n.fy
+  }
   const hub = nodes.find((n) => n.id === HUB_ID)
   if (hub && typeof hub.fx !== 'number') {
     // Pin the hub at the centre on first draw; a drag moves the pin.
@@ -125,17 +133,19 @@ function toRenderData(g: GraphData, prev: RenderData | null): RenderData {
   return { nodes, links: g.links.map((l) => ({ ...l })) }
 }
 
+const nameOf = (n: GraphNode): string => n.label.trim() || 'name not public'
+
 function describe(n: GNode, idx: CompanyIndex, degree: number, shown: number, contacted: number): string {
   switch (n.kind) {
     case 'hub':
       return `${HUB_LABEL}: ${contacted} of ${plural(shown, 'company', 'companies')} contacted, ${plural(n.contacts, 'contact')} logged`
     case 'company':
-      return `${n.label}: ${stageLabel(n.stage ?? '')}, ${n.contacts ? plural(n.contacts, 'contact') : 'no contacts logged'}`
+      return `${nameOf(n)}: ${stageLabel(n.stage ?? '')}, ${n.contacts ? plural(n.contacts, 'contact') : 'no contacts logged'}`
     case 'person': {
       const p = idx.personById.get(n.id.slice('person:'.length))
       const title = p?.title?.trim() || 'title not public'
-      const company = (n.companyId && idx.byId.get(n.companyId)?.name) || ''
-      const text = [n.label, title, company].filter(Boolean).join(', ')
+      const company = (n.companyId && idx.byId.get(n.companyId)?.name?.trim()) || ''
+      const text = [nameOf(n), title, company].filter(Boolean).join(', ')
       return n.contacts ? `${text}, ${plural(n.contacts, 'contact')}` : text
     }
     case 'market':
@@ -159,7 +169,11 @@ export default function Graph(props: GraphProps) {
 
   const fgRef = useRef<Methods | undefined>(undefined)
   const wrapRef = useRef<HTMLDivElement>(null)
-  const fitted = useRef(false)
+  // True while a fit is due when the layout next settles (first draw, or a
+  // toggle that changed what is drawn). A background refetch never sets it.
+  const fitPending = useRef(true)
+  // The signature at the moment a toggle was clicked, until that toggle renders.
+  const fitFrom = useRef<string | null>(null)
   const [size, setSize] = useState({ w: 0, h: 0 })
 
   const built = useMemo(
@@ -233,29 +247,39 @@ export default function Graph(props: GraphProps) {
     if (!ready) return
     const fg = fgRef.current
     if (!fg) return
-    fitted.current = false
+    fitPending.current = true
     fg.d3Force('charge')?.strength?.((n: GNode) => (n.kind === 'hub' ? -400 : n.kind === 'person' ? -30 : -160))
     fg.d3Force('link')?.distance?.((l: GLink) => LINK_DISTANCE[l.kind])
     fg.d3Force('gravity', gravity(0.04))
   }, [ready])
 
-  // Escape clears a market or tool highlight.
+  // A toggle refits the view only if it changed what is drawn. A toggle that
+  // changes nothing restarts no layout, so a fit left pending would instead move
+  // the view when a teammate's later edit restarts it.
   useEffect(() => {
-    if (!focusId) return
+    if (fitFrom.current === null) return
+    if (fitFrom.current !== signature) fitPending.current = true
+    fitFrom.current = null
+  }, [signature, people, markets, software, contactedOnly])
+
+  // Escape clears a market or tool highlight. The company drawer handles Escape
+  // first (on the document) and marks it handled, so one press closes only it.
+  useEffect(() => {
+    if (!focus) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setFocusId(null)
+      if (e.key === 'Escape' && !e.isComposing && !e.defaultPrevented) setFocusId(null)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [focusId])
+  }, [focus])
 
   const fit = useCallback(() => {
     fgRef.current?.zoomToFit(reduced ? 0 : 400, 40)
   }, [reduced])
 
   const onEngineStop = useCallback(() => {
-    if (fitted.current) return
-    fitted.current = true
+    if (!fitPending.current) return
+    fitPending.current = false
     fit()
   }, [fit])
 
@@ -309,7 +333,7 @@ export default function Graph(props: GraphProps) {
         const base = node.kind === 'hub' ? 13 : major ? 11.5 : 10
         const px = Math.min(base * 1.4, Math.max(base * 0.8, base * Math.pow(scale, 0.35)))
         const fs = px / scale
-        const text = truncate(node.label.trim() || 'name not public')
+        const text = truncate(nameOf(node))
         const ty = y + r + (selected ? 6 : 3) / scale
         ctx.font = `${major ? 600 : 500} ${fs}px ${LABEL_FONT}`
         ctx.textAlign = 'center'
@@ -325,6 +349,16 @@ export default function Graph(props: GraphProps) {
     },
     [focusSet, hoverId, selectedId],
   )
+
+  // The area that takes hover and clicks: a circle round the drawn shape (the
+  // tool diamond reaches past the default circle), with a 1 px margin.
+  const paintPointerArea = useCallback((node: GNode, colour: string, ctx: CanvasRenderingContext2D, scale: number) => {
+    const r = Math.sqrt(Math.max(0.5, node.val)) * REL * (node.kind === 'software' ? 1.25 : 1)
+    ctx.fillStyle = colour
+    ctx.beginPath()
+    ctx.arc(node.x ?? 0, node.y ?? 0, r + 1 / scale, 0, 2 * Math.PI)
+    ctx.fill()
+  }, [])
 
   const linkColor = useCallback(
     (l: GLink) => {
@@ -364,7 +398,7 @@ export default function Graph(props: GraphProps) {
   // Changing what is shown refits the view once the new layout settles; a
   // background refetch never moves the view.
   const toggle = (set: (v: boolean) => void) => (e: ChangeEvent<HTMLInputElement>) => {
-    fitted.current = false
+    fitFrom.current = signature
     set(e.target.checked)
   }
   const clearFocus = useCallback(() => setFocusId(null), [])
@@ -496,6 +530,7 @@ export default function Graph(props: GraphProps) {
             nodeRelSize={REL}
             nodeLabel={nodeLabel}
             nodeCanvasObject={paintNode}
+            nodePointerAreaPaint={paintPointerArea}
             linkColor={linkColor}
             linkWidth={linkWidth}
             onNodeClick={onNodeClick}

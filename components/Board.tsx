@@ -10,7 +10,8 @@ import {
   DndContext,
   DragOverlay,
   KeyboardSensor,
-  PointerSensor,
+  MouseSensor,
+  TouchSensor,
   pointerWithin,
   rectIntersection,
   useDraggable,
@@ -24,7 +25,8 @@ import {
   type DragStartEvent,
   type KeyboardCoordinateGetter,
   type KeyboardSensorOptions,
-  type PointerSensorOptions,
+  type MouseSensorOptions,
+  type TouchSensorOptions,
   type ScreenReaderInstructions,
   type UniqueIdentifier,
 } from '@dnd-kit/core'
@@ -220,11 +222,20 @@ const areaCoordinates: KeyboardCoordinateGetter = (event, { context }) => {
   }
 }
 
-// The pointer picks the area under it; the keyboard (no pointer) uses overlap.
-const detectArea: CollisionDetection = (args) => (args.pointerCoordinates ? pointerWithin(args) : rectIntersection(args))
+// The pointer picks the area under it; a drop in the gap between areas, or a
+// keyboard move (no pointer), falls back to the area the block overlaps most.
+const detectArea: CollisionDetection = (args) => {
+  if (args.pointerCoordinates) {
+    const under = pointerWithin(args)
+    if (under.length) return under
+  }
+  return rectIntersection(args)
+}
 
-// A small move threshold so a plain click still opens the company.
-const POINTER_OPTIONS: PointerSensorOptions = { activationConstraint: { distance: 6 } }
+// Mouse: a small move threshold so a plain click still opens the company.
+const MOUSE_OPTIONS: MouseSensorOptions = { activationConstraint: { distance: 6 } }
+// Touch: press and hold to pick a block up, so a swipe still scrolls the page.
+const TOUCH_OPTIONS: TouchSensorOptions = { activationConstraint: { delay: 250, tolerance: 8 } }
 
 // Enter is kept for opening a company, so only Space picks a block up. Tab
 // cancels rather than drops, so a stray Tab never moves a company.
@@ -321,7 +332,7 @@ const Area = memo(function Area({ stage, companies, todayIso, onOpen, canOpen }:
       ref={setNodeRef}
       data-stage={stage.id}
       aria-labelledby={headingId}
-      className={cx(styles.area, stage.id === 'parked' && styles.quiet, active && styles.dropReady, isOver && styles.over)}
+      className={cx(styles.area, stage.id === DEFAULT_STAGE && styles.pool, stage.id === 'parked' && styles.quiet, active && styles.dropReady, isOver && styles.over)}
       style={stageVar(stage.id)}
     >
       <div className={styles.head}>
@@ -371,7 +382,11 @@ export default function Board(props: BoardProps) {
     }),
     [],
   )
-  const sensors = useSensors(useSensor(PointerSensor, POINTER_OPTIONS), useSensor(KeyboardSensor, keyboardOptions))
+  const sensors = useSensors(
+    useSensor(MouseSensor, MOUSE_OPTIONS),
+    useSensor(TouchSensor, TOUCH_OPTIONS),
+    useSensor(KeyboardSensor, keyboardOptions),
+  )
 
   // No open while a block is moving, or just after a drop (stray clicks).
   const canOpen = useCallback(() => activeRef.current === null && Date.now() - lastEndRef.current > 300, [])
@@ -430,8 +445,8 @@ export default function Board(props: BoardProps) {
     >
       <div ref={rootRef} className={styles.board}>
         <p className={cx('xs', styles.help)}>
-          Drag a company into another area to change its stage. Keyboard: Space to pick up, arrow keys to move, Space to
-          drop, Escape to cancel.
+          Drag a company into another area to change its stage (on a phone, press and hold first). Keyboard: Space to pick
+          up, arrow keys to move, Space to drop, Escape to cancel.
         </p>
         <div className={styles.grid}>
           {STAGES.map((stage) => (

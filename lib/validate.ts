@@ -124,7 +124,7 @@ export const InteractionPatch = z.object(interactionFields).omit({ company_id: t
 
 export const LoginBody = z
   .object({
-    name: z.string().trim().min(2, 'Enter your name').max(60),
+    email: z.string().trim().min(3, 'Enter your work email').max(254),
     password: z.string().min(1).max(500),
     next: z.string().max(500).optional(),
   })

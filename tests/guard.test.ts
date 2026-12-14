@@ -10,7 +10,7 @@ describe('personal-data guard', () => {
   })
 
   it('flags phone numbers in common formats', () => {
-    for (const p of ['+33 1 23 45 67 89', '06 12 34 56 78', '0044 20 7946 0000', '(0)20 7946 0000', '+1-512-555-0100'])
+    for (const p of ['+33 1 23 45 67 89', '06 12 34 56 78', '0044 20 7946 0000', '00 33 6 12 34 56 78', '(0)20 7946 0000', '+1-512-555-0100'])
       expect(findPersonalData(`call ${p}`), p).not.toEqual([])
   })
 
@@ -25,6 +25,7 @@ describe('personal-data guard', () => {
       'https://www.sec.gov/Archives/edgar/data/1297996/000155837024001575/0001558370-24-001575-index.html',
       'https://example.com/doc/0123456789',
       '0.5 MW',
+      'ICPE 0006512161 (decision 17 Apr 2025)',
     ])
       expect(findPersonalData(t), t).toEqual([])
   })

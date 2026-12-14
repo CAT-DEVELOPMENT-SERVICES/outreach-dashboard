@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { passwordMatches, safeNext, signSession, verifySession, cleanName } from '@/lib/auth'
+import { allowedEmail, cleanName, displayName, passwordMatches, safeNext, signSession, verifySession } from '@/lib/auth'
+import { ConfigError } from '@/lib/config-error'
 
 afterEach(() => {
   vi.unstubAllEnvs()
@@ -44,10 +45,46 @@ describe('auth', () => {
     vi.stubEnv('NODE_ENV', 'production')
     vi.stubEnv('TEAM_PASSWORD', '')
     vi.stubEnv('SESSION_SECRET', '')
-    await expect(signSession('A')).rejects.toThrow(/SESSION_SECRET/)
+    await expect(signSession('A')).rejects.toThrow(/TEAM_PASSWORD is not set/)
+    // Without SESSION_SECRET the key comes from the database, which is not configured here.
+    vi.stubEnv('TEAM_PASSWORD', 'a long enough team password')
+    await expect(signSession('A')).rejects.toThrow(ConfigError)
+    vi.stubEnv('SESSION_SECRET', 'too short')
+    await expect(signSession('A')).rejects.toThrow(/at least 32/)
     vi.stubEnv('SESSION_SECRET', 'z'.repeat(40))
     vi.stubEnv('TEAM_PASSWORD', 'short')
     await expect(passwordMatches('short')).rejects.toThrow(/at least 12/)
+  })
+
+  it('accepts only work emails on an allowed domain, exactly', () => {
+    expect(allowedEmail('  Simba@CatDev.org ')).toBe('simba@catdev.org')
+    expect(allowedEmail('jane.doe+x@catdev.org')).toBe('jane.doe+x@catdev.org')
+    for (const bad of [
+      'x@catdev.org.evil.com',
+      'x@evilcatdev.org',
+      'x@sub.catdev.org',
+      'x@gmail.com',
+      'catdev.org',
+      '@catdev.org',
+      'x@catdev.org>',
+      'x y@catdev.org',
+    ])
+      expect(allowedEmail(bad), bad).toBeNull()
+    vi.stubEnv('ALLOWED_EMAIL_DOMAINS', 'catdev.org, @example.com')
+    expect(allowedEmail('a@example.com')).toBe('a@example.com')
+  })
+
+  it('names people from their email and keeps no address', () => {
+    expect(displayName('simba@catdev.org')).toBe('Simba')
+    expect(displayName('jane.doe@catdev.org')).toBe('Jane Doe')
+    expect(displayName('j-p.smith+test@catdev.org')).toBe('J P Smith')
+  })
+
+  it('signs everyone out when the allowed domains change', async () => {
+    env()
+    const token = await signSession('Alex')
+    vi.stubEnv('ALLOWED_EMAIL_DOMAINS', 'example.com')
+    expect(await verifySession(token)).toBeNull()
   })
 
   it('only redirects to local paths after login', () => {

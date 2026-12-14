@@ -1,0 +1,38 @@
+[
+  {
+    "company": "Delta Hyperscale",
+    "legal_or_parent": "Delta Hyperscale SAS (fictional)",
+    "ownership": "Fictional test owner",
+    "segment": "wholesale/hyperscale developer",
+    "hq_city": "Lyon",
+    "hq_country": "France",
+    "website": "https://delta.example",
+    "fit_notes": "Synthetic test company.",
+    "leadership": [
+      { "name": "Test Leader D", "title": "Chief Executive Officer", "office": "Lyon", "source_url": "https://delta.example/team", "seen": "2026-12-01" }
+    ],
+    "completed": [
+      { "project": "DLT1", "city": "Lyon", "country": "France", "capacity": "8", "basis": "IT MW", "year": "2022", "source_url": "https://delta.example/dlt1" }
+    ],
+    "pipeline": [
+      { "project": "DLT2", "city": "Lyon", "country": "France", "capacity": "", "basis": "not public", "status": "planned", "expected": "2029", "source_url": "https://delta.example/dlt2" }
+    ],
+    "software": [],
+    "sources": [
+      { "url": "https://delta.example/team", "title": "Team page", "publisher": "Delta Hyperscale", "date": "2026-12-01", "type": "company" }
+    ],
+    "gaps": "Synthetic."
+  },
+  {
+    "company": "Alpha Data Centres",
+    "website": "",
+    "leadership": [],
+    "completed": [],
+    "pipeline": [
+      { "project": "Alpha Test Campus 9", "city": "Paris", "country": "France", "capacity": "30", "basis": "facility MW", "status": "permit filed", "expected": "2030", "source_url": "https://alpha.example/campus9" }
+    ],
+    "software": [],
+    "sources": [],
+    "gaps": ""
+  }
+]

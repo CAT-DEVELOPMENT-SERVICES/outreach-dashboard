@@ -11,6 +11,7 @@ import {
   getState,
   getVersion,
   importData,
+  sessionKey,
   updateChild,
   updateCompany,
   updateInteraction,
@@ -86,6 +87,13 @@ describe('import', () => {
     await expect(importData(db, { format: 'x', version: 1, companies: [] }, 'merge', 'T')).rejects.toThrow(HttpError)
   })
 
+  it('refuses to replace everything with a file that holds no companies', async () => {
+    await expect(importData(db, { format: 'cat-outreach-dashboard', version: 1, companies: [] }, 'replace', 'T')).rejects.toThrow(
+      /no companies/,
+    )
+    expect((await getState(db)).companies.length).toBeGreaterThan(0)
+  })
+
   it('export then replace restores everything, including logged contacts', async () => {
     await createInteraction(db, { company_id: 'C001', person_id: 'P001', date: '2026-12-01', channel: 'Email', direction: 'Outbound', summary: 'Intro' }, 'Sam')
     await updateCompany(db, 'C002', { owner: 'Alex' }, 'Alex')
@@ -103,6 +111,20 @@ describe('import', () => {
       expect(next.id).toBeGreaterThan(s.interactions[0].id)
     } finally {
       await other.close()
+    }
+  })
+})
+
+describe('session key', () => {
+  it('is created once at random and then reused', async () => {
+    const db = await freshDb()
+    try {
+      const a = await sessionKey(db)
+      expect(a).toMatch(/^[0-9a-f]{64}$/)
+      expect(await sessionKey(db)).toBe(a)
+      expect((await getState(db)).activity).toHaveLength(0)
+    } finally {
+      await db.close()
     }
   })
 })

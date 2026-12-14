@@ -5,7 +5,10 @@
 // end-to-end tests set it).
 
 import postgres from 'postgres'
+import { ConfigError } from './config-error'
 import { ensureSchema } from './schema'
+
+export { ConfigError }
 
 export type Row = Record<string, unknown>
 
@@ -16,7 +19,6 @@ export interface Db {
   close(): Promise<void>
 }
 
-export class ConfigError extends Error {}
 
 // Timestamps come back as JavaScript dates from both drivers; the API speaks
 // ISO strings. Calendar dates are stored as text, so they are untouched.

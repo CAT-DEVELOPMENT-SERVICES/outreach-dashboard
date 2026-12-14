@@ -1,6 +1,6 @@
 # Outreach dashboard
 
-Private, password-protected web app where the Cat Development team tracks outreach to data centre developers. It is separate from the market model and its website: nothing here reads from or writes to those repositories.
+Private web app, for @catdev.org work emails with the team password, where the Cat Development team tracks outreach to data centre developers. It is separate from the market model and its website: nothing here reads from or writes to those repositories.
 
 - **Board**: every company is a block in one of eight areas (Need to contact, Contacted, Follow up, In conversation, Meeting booked, Pilot, Client, Parked). Drag a block to another area to change its stage; the keyboard works too.
 - **Graph**: a knowledge graph with Cat Development at the centre. A line from the centre to a company means we have contacted it; the thicker the line, the more contacts logged. Layers add people, markets and software tools.
@@ -8,7 +8,7 @@ Private, password-protected web app where the Cat Development team tracks outrea
 - **Activity**: who changed what, live.
 - **Company drawer** (click any company): overview and next step, organisation contact route, senior people, completed and pipeline projects (capacity always with its power basis), software evidence, sources, the outreach log and the change history.
 
-Everyone sees each other's changes within about four seconds. Every change records the name of the person who made it.
+Everyone sees each other's changes within about four seconds. Every change records the name of the person who made it, taken from their work email (jane.doe@catdev.org shows as Jane Doe).
 
 ## What it stores, and what it never stores
 
@@ -17,19 +17,22 @@ Everyone sees each other's changes within about four seconds. Every change recor
 - The dashboard only **logs** contacts. It never sends email. Outreach to organisations for data still goes through the outreach agent in `CAT-DEVELOPMENT-SERVICES/outreach`.
 - The research data (named people) is loaded through the app from a file kept in the company's Drive. It is never committed to this repository; `.gitignore` blocks `seed/`, `*.seed.json` and `outreach-export-*.json`.
 
-## Deploy to Vercel (first time, about 15 minutes)
+## Deploy to Vercel
 
-You need a Vercel account with access to the `CAT-DEVELOPMENT-SERVICES` GitHub organisation. Vercel's Hobby plan is limited to non-commercial personal use, so use a team on a paid plan for a company tool.
+The Vercel project lives in the CAT DEVELOPMENT team, deploys `main` to production and runs its functions in Frankfurt (`fra1`, set in `vercel.json`). Vercel's Hobby plan is for non-commercial personal use only, so keep the team on a paid plan for a company tool.
 
-1. **Import the repository.** In Vercel: Add New, Project, import `CAT-DEVELOPMENT-SERVICES/outreach-dashboard`. If the organisation is not listed, install the Vercel GitHub app on it (Configure GitHub App) and grant this repository. Framework preset: Next.js (detected). Do not deploy yet if Vercel offers to; a first deploy without the database simply shows a "not configured" message.
-2. **Add the database.** In the project: Storage, Create Database, choose **Neon** (Postgres) from the Marketplace. Pick an EU region (for example Frankfurt) because the data names people in Europe. Connect it to the project for Production, Preview and Development. This sets `DATABASE_URL` automatically. The app creates its tables on first use.
-3. **Set the two secrets.** Settings, Environment Variables, for Production (and Preview if you use previews):
-   - `TEAM_PASSWORD`: a long passphrase, at least 12 characters (the app refuses shorter ones).
-   - `SESSION_SECRET`: at least 32 random characters. Generate one with `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"` or a password manager.
-4. **Set the function region** next to the database: Settings, Functions, Function Region, the same area as Neon (for example Frankfurt, `fra1`). This keeps each request fast.
-5. **Deploy** (Deployments, Redeploy, or push to `main`). Production deploys from `main`.
-6. **Load the research.** Open the site, sign in with the team password and your name, go to **Import / export**, choose the seed file from Drive (`outreach-seed-2026-12-14.json`), keep **Merge research**, and import. You should see 38 companies, 182 people, 250 projects, 36 software rows and 256 sources.
-7. **Share** the address and the password with teammates through a password manager, not in plain email or chat.
+What each part needs, once:
+
+1. **GitHub link.** The Vercel GitHub app must be installed on the `CAT-DEVELOPMENT-SERVICES` organisation with access to this repository, so that every push to `main` deploys. (In Vercel: Add New, Project, Continue with GitHub, Install, choose this repository.)
+2. **Database.** In the project: Storage, Create Database, **Neon** (Postgres), region **Frankfurt**, connect it to the project. This sets `DATABASE_URL` by itself; the app creates its tables on first use. Neon wakes up by itself after idle periods.
+3. **Team password.** Settings, Environment Variables, Production: `TEAM_PASSWORD`, a long passphrase of at least 12 characters, chosen by you and shared with teammates through a password manager, never in chat or email.
+4. **Redeploy** (Deployments, the latest one, Redeploy) so the new settings apply.
+
+Nothing else is needed. `SESSION_SECRET` is optional: without it the server creates a random signing key once and keeps it in the database, so no secret is ever copied by hand. `ALLOWED_EMAIL_DOMAINS` (default `catdev.org`, comma-separated) sets which work emails may sign in.
+
+Check a deployment at `/api/health`: it answers `{"ok":true,"password":"set","database":"ok"}` when everything is configured, and says which part is missing otherwise, never its value.
+
+Then **load the starting file**: sign in, Import / export, choose the starting file from the restricted Drive folder, keep Merge research, import. The file names people, so it never goes into this repository.
 
 ## Day-to-day
 
@@ -38,6 +41,7 @@ You need a Vercel account with access to the `CAT-DEVELOPMENT-SERVICES` GitHub o
 - **Restore** a backup: Import / export, choose the backup, Replace everything, type REPLACE.
 - **Refresh research** later: produce a file in the same format and import it with Merge. Merge adds new companies and people and refreshes research fields, and never touches stages, owners, next steps, notes, title checks or logged contacts.
 - **Change the password**: change `TEAM_PASSWORD` in Vercel and redeploy. Everyone is signed out. Do this when someone leaves the team.
+- **Add developers**: one at a time with Add developer, several at once with a research file (format and brief in `docs/research.md`).
 - **Change the stages**: edit `lib/stages.ts`. Labels and colours can change freely; renaming a stage id needs a data migration.
 
 ### Running costs and limits to know
@@ -47,8 +51,9 @@ You need a Vercel account with access to the `CAT-DEVELOPMENT-SERVICES` GitHub o
 
 ## Security model (read this before sharing the link)
 
-- One shared team password protects every page and API route. Sessions are signed, HttpOnly cookies valid for 30 days. Changing the password or the secret signs everyone out.
-- The name typed at sign-in is used for attribution only. Anyone with the password can type any name; this is a team tool, not an audit system. If you need per-person accounts later, add an identity provider (for example Vercel's or Google sign-in) in front of the app.
+- Sign-in takes a work email on an allowed domain (default `catdev.org`, exact match, so lookalike domains are refused) and the shared team password. **The email check proves nothing on its own**: anyone can type an address ending in @catdev.org, and no message is sent to it. The team password is what keeps outsiders out. Only a display name taken from the email is kept; the address itself is not stored.
+- Sessions are signed, HttpOnly cookies valid for 30 days. Changing the password, the signing key or the allowed domains signs everyone out.
+- Attribution is therefore self-declared: anyone with the password can sign in under any @catdev.org name. For real per-person sign-in, add Google sign-in limited to the catdev.org Workspace (needs an OAuth client created in Google Cloud by an administrator).
 - Wrong passwords are slowed down, but there is no lockout. Use a long passphrase.
 - Writes are accepted only from the site itself (Origin check), pages cannot be framed, and search engines are told not to index anything.
 
@@ -62,7 +67,7 @@ npm install
 npm run dev
 ```
 
-Without `DATABASE_URL` the app uses an embedded Postgres (PGlite) stored in `.data/` and accepts the password `outreach-dev` unless `TEAM_PASSWORD` is set. The embedded database is refused on Vercel and in production builds.
+Without `DATABASE_URL` the app uses an embedded Postgres (PGlite) stored in `.data/` and accepts the password `outreach-dev` (with any @catdev.org email) unless `TEAM_PASSWORD` is set. The embedded database is refused on Vercel and in production builds.
 
 Tests:
 

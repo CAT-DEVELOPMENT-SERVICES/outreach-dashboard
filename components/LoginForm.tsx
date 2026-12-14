@@ -2,16 +2,17 @@
 
 import { useEffect, useState } from 'react'
 
-const NAME_KEY = 'outreach.name'
+// The last email used on this browser, so returning teammates only type the password.
+const EMAIL_KEY = 'outreach.email'
 
-export default function LoginForm({ next }: { next: string }) {
-  const [name, setName] = useState('')
+export default function LoginForm({ next, domains }: { next: string; domains: string[] }) {
+  const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
-    setName(window.localStorage.getItem(NAME_KEY) ?? '')
+    setEmail(window.localStorage.getItem(EMAIL_KEY) ?? '')
   }, [])
 
   async function submit(e: React.FormEvent) {
@@ -22,11 +23,11 @@ export default function LoginForm({ next }: { next: string }) {
       const res = await fetch('/api/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, password, next }),
+        body: JSON.stringify({ email, password, next }),
       })
       const data = (await res.json().catch(() => ({}))) as { error?: string; next?: string }
       if (!res.ok) throw new Error(data.error ?? 'Sign-in failed.')
-      window.localStorage.setItem(NAME_KEY, name.trim())
+      window.localStorage.setItem(EMAIL_KEY, email.trim())
       window.location.href = data.next ?? '/'
     } catch (err) {
       setError((err as Error).message)
@@ -45,20 +46,25 @@ export default function LoginForm({ next }: { next: string }) {
       <div className="stack-sm">
         <h1 id="login-title">Outreach dashboard</h1>
         <p className="muted small" style={{ margin: 0 }}>
-          Team access only. Your name is shown on every change you make.
+          Team access only: your {domains.map((d) => `@${d}`).join(' or ')} work email and the team password. Your name, taken
+          from the email, is shown on every change you make.
         </p>
       </div>
       <div className="field">
-        <label htmlFor="name">Your name</label>
+        <label htmlFor="email">Work email</label>
         <input
-          id="name"
+          id="email"
           className="input"
-          autoComplete="name"
+          type="email"
+          inputMode="email"
+          autoComplete="username"
+          autoCapitalize="none"
+          spellCheck={false}
           required
-          minLength={2}
-          maxLength={60}
-          value={name}
-          onChange={(e) => setName(e.target.value)}
+          maxLength={254}
+          placeholder={domains[0] ? `name@${domains[0]}` : undefined}
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
         />
       </div>
       <div className="field">

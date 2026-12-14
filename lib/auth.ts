@@ -1,7 +1,13 @@
-// Shared-password login. Each teammate signs in with the team password and
-// their own name; the name is stamped on every change they make. Sessions are
-// signed cookies (HS256). Changing TEAM_PASSWORD or SESSION_SECRET signs
-// everyone out, because each token carries a fingerprint of both.
+// Team login. Each teammate signs in with their work email (only the domains
+// in ALLOWED_EMAIL_DOMAINS, default catdev.org) and the team password. The
+// domain check alone proves nothing (anyone can type such an address); the
+// password is what keeps others out. Only a display name taken from the email
+// is kept and stamped on every change; the address itself is not stored.
+// Sessions are signed cookies (HS256). The signing key is SESSION_SECRET, or,
+// when that is not set in production, a random key the server creates once and
+// keeps in the database, so no secret has to be copied by hand. Changing
+// TEAM_PASSWORD, the key or the allowed domains signs everyone out, because
+// each token carries a fingerprint of them.
 
 import { SignJWT, jwtVerify } from 'jose'
 
@@ -15,12 +21,51 @@ function isProductionRuntime(): boolean {
   return Boolean(process.env.VERCEL) || process.env.NODE_ENV === 'production'
 }
 
-export function sessionSecret(): string {
+let storedSecret: Promise<string> | null = null
+
+export async function sessionSecret(): Promise<string> {
   const s = process.env.SESSION_SECRET
   if (s && s.length >= 32) return s
   if (s && s.length < 32) throw new AuthConfigError('SESSION_SECRET must be at least 32 characters.')
-  if (isProductionRuntime()) throw new AuthConfigError('SESSION_SECRET is not set.')
-  return DEV_SECRET
+  if (!isProductionRuntime()) return DEV_SECRET
+  // Production without SESSION_SECRET: the key kept in the database.
+  if (!storedSecret) {
+    storedSecret = (async () => {
+      const [{ getDb }, { sessionKey }] = await Promise.all([import('./db'), import('./repo')])
+      return sessionKey(await getDb())
+    })()
+    storedSecret.catch(() => {
+      storedSecret = null
+    })
+  }
+  return storedSecret
+}
+
+export function allowedDomains(): string[] {
+  const v = process.env.ALLOWED_EMAIL_DOMAINS ?? 'catdev.org'
+  return v
+    .split(',')
+    .map((d) => d.trim().toLowerCase().replace(/^@/, ''))
+    .filter(Boolean)
+}
+
+const EMAIL_SHAPE = /^[a-z0-9._%+'-]+@([a-z0-9-]+(?:\.[a-z0-9-]+)+)$/
+
+// The address if it is well formed and its domain is exactly an allowed one
+// (not a subdomain or a lookalike), otherwise null.
+export function allowedEmail(email: string): string | null {
+  const e = email.trim().toLowerCase()
+  const m = EMAIL_SHAPE.exec(e)
+  if (!m || e.length > 254) return null
+  return allowedDomains().includes(m[1]) ? e : null
+}
+
+// "jane.doe@catdev.org" -> "Jane Doe"; the address itself is never stored.
+export function displayName(email: string): string {
+  const local = email.split('@')[0].replace(/\+.*$/, '')
+  const words = local.split(/[._'-]+/).filter(Boolean)
+  const name = words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')
+  return cleanName(name || local)
 }
 
 export function teamPassword(): string {
@@ -47,12 +92,13 @@ async function hmac(key: string, data: string): Promise<string> {
 }
 
 async function fingerprint(): Promise<string> {
-  return (await hmac(sessionSecret(), `team-password:${teamPassword()}`)).slice(0, 24)
+  const data = `team-password:${teamPassword()}|domains:${allowedDomains().join(',')}`
+  return (await hmac(await sessionSecret(), data)).slice(0, 24)
 }
 
 // Constant-time comparison of two strings via their HMACs.
 export async function passwordMatches(candidate: string): Promise<boolean> {
-  const key = sessionSecret()
+  const key = await sessionSecret()
   const [a, b] = await Promise.all([hmac(key, `pw:${candidate}`), hmac(key, `pw:${teamPassword()}`)])
   let diff = 0
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
@@ -68,7 +114,7 @@ export async function signSession(name: string): Promise<string> {
     .setProtectedHeader({ alg: 'HS256' })
     .setIssuedAt()
     .setExpirationTime(`${SESSION_DAYS}d`)
-    .sign(enc.encode(sessionSecret()))
+    .sign(enc.encode(await sessionSecret()))
 }
 
 export interface SessionUser {
@@ -77,10 +123,13 @@ export interface SessionUser {
 
 export async function verifySession(token: string | undefined | null): Promise<SessionUser | null> {
   if (!token) return null
+  // Outside the try: a missing configuration must surface, not read as signed out.
+  const key = enc.encode(await sessionSecret())
+  const pf = await fingerprint()
   try {
-    const { payload } = await jwtVerify(token, enc.encode(sessionSecret()), { algorithms: ['HS256'] })
+    const { payload } = await jwtVerify(token, key, { algorithms: ['HS256'] })
     if (typeof payload.name !== 'string' || !payload.name) return null
-    if (payload.pf !== (await fingerprint())) return null
+    if (payload.pf !== pf) return null
     return { name: payload.name }
   } catch {
     return null

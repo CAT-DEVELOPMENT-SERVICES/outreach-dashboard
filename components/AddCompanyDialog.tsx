@@ -169,7 +169,7 @@ export default function AddCompanyDialog(props: AddCompanyDialogProps) {
       >
         <form className={styles.form} onSubmit={submit} noValidate>
           <div className="stack-sm">
-            <h2 id={fid('title')}>Add company</h2>
+            <h2 id={fid('title')}>Add developer</h2>
             <p id={fid('intro')} className={styles.hint}>
               A developer company and its organisation contact route. Personal contact details are not stored.
             </p>
@@ -347,7 +347,7 @@ export default function AddCompanyDialog(props: AddCompanyDialogProps) {
               Cancel
             </button>
             <button type="submit" className="btn btn-primary" disabled={saving}>
-              {saving ? 'Adding...' : 'Add company'}
+              {saving ? 'Adding...' : 'Add developer'}
             </button>
           </div>
         </form>

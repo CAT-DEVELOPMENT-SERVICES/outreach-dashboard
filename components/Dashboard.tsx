@@ -160,7 +160,7 @@ function Dashboard() {
         <a className="btn" href="/import">
           Import / export
         </a>
-        <span className="small" style={{ opacity: 0.85 }} title="Signed in as">
+        <span className="small who" style={{ opacity: 0.85 }} title="Signed in as">
           {me?.name ?? ''}
         </span>
         <button className="btn btn-sm" onClick={signOut}>
@@ -223,9 +223,9 @@ function Dashboard() {
 
             {state.companies.length === 0 ? (
               <div className="card stack" style={{ padding: 20 }}>
-                <h2>No companies yet</h2>
+                <h2>No developers yet</h2>
                 <p className="muted" style={{ margin: 0 }}>
-                  Load the research file on the <a href="/import">Import / export</a> page, or add a company by hand.
+                  Load the starting file on the <a href="/import">Import / export</a> page, or use Add developer.
                 </p>
               </div>
             ) : view === 'board' ? (
