@@ -13,6 +13,7 @@ Everyone sees each other's changes within about four seconds. Every change recor
 ## What it stores, and what it never stores
 
 - Companies, and their senior people in their professional role: name, title, office, source. **No personal email addresses, phone numbers or personal profile links.** The server refuses them everywhere (organisation mailboxes such as `info@` are fine, and a switchboard number is allowed in a company's contact route).
+- **Deleting a person erases them from the history too**: earlier entries about them keep only their id ("edited a person (P012): title"), an edit of a person records which fields changed but not the values, and a Replace import does the same to every person entry written before it (`docs/decisions/2026-12-14-person-history-retention.md`). Backups downloaded earlier still hold the name.
 - Every capacity keeps its power basis (IT MW, facility MW, MVA, MW basis not stated, several bases, not public). Blank values show as "not public", never as empty space.
 - The dashboard only **logs** contacts. It never sends email. Outreach to organisations for data still goes through the outreach agent in `CAT-DEVELOPMENT-SERVICES/outreach`.
 - The research data (named people) is loaded through the app from a file kept in the company's Drive. It is never committed to this repository; `.gitignore` blocks `seed/`, `*.seed.json` and `outreach-export-*.json`.
@@ -36,7 +37,7 @@ Then **load the starting file**: sign in, Import / export, choose the starting f
 
 ## Day-to-day
 
-- **Log every contact** in the company's Outreach tab. Logging the first outbound contact moves the company from Need to contact to Contacted, and a next step entered there becomes the company's next step. Overdue next steps are red on the board and counted at the top.
+- **Log every contact** in the company's Outreach tab. Logging the first outbound contact moves the company from Need to contact to Contacted. A next step or due date entered there replaces the company's next step and due date, both together. While the company's next step is still the one a contact set, editing that contact changes it too and deleting the contact clears it. Deleting the last outbound contact returns a company in Contacted to Need to contact (`docs/decisions/2026-12-14-contact-next-step-pair.md`). Overdue next steps are red on the board and counted at the top.
 - **Back up** weekly: Import / export, Download full backup. Store the file in the restricted Drive folder. Neon also keeps its own point-in-time history.
 - **Restore** a backup: Import / export, choose the backup, Replace everything, type REPLACE.
 - **Refresh research** later: to add developers or top up known ones, import a research file (`docs/research.md`); it matches developers by name or website and gives new rows fresh ids. Merge of a dashboard file suits files that keep this dashboard's ids. It adds missing rows and updates research fields the file gives a value for. It never clears a value, fills website and contact route only where empty, never renames a developer or moves a row to another one, and never touches stages, owners, next steps, notes, title checks or logged contacts. If an id in the file belongs to a different developer or record here, it refuses the whole file and changes nothing (`docs/decisions/2026-12-14-merge-import-rules.md`). A developer's id must come with the same name (a shared website is not enough), so one developer renamed in the app, or one person's or project's name or tool edited beyond case, accents and punctuation, refuses the whole file until the file is corrected or those rows get new ids. A source matches by its link or its title, so correcting one of the two is fine.
@@ -97,8 +98,8 @@ npm run test:e2e
 
 | Path | What |
 |---|---|
-| `lib/schema.ts` | Database tables, created idempotently on first use |
-| `lib/repo.ts` | Every read and write, the activity log and import/export |
+| `lib/schema.ts` | Database tables, created on first use; bump `SCHEMA_VERSION` with every schema change, or existing databases never get it |
+| `lib/repo.ts` | Every read and write (each in `writeTx`), the activity log, the data version and import/export |
 | `lib/guard.ts` | Refuses personal email addresses, phone numbers and profile links |
 | `lib/validate.ts` | Input rules for every write |
 | `lib/auth.ts`, `proxy.ts` | Shared-password sign-in and the guard in front of every route |

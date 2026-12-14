@@ -202,7 +202,7 @@ function PersonItem({ person: p, contacts, actions }: { person: Person; contacts
             aria-label={`Delete ${p.name}`}
             onClick={() =>
               void confirmDelete(
-                `Delete ${p.name}? Contacts already logged with this person are kept, without the name.`,
+                `Delete ${p.name}? Contacts already logged with this person are kept, without the name. Their name is also removed from the history.`,
                 () => actions.deleteRecord('people', p.id),
                 `Deleted ${p.name}`,
               )

@@ -1,8 +1,11 @@
 import type { Db } from './db'
 
-// Idempotent schema. Runs once per server process; an advisory lock stops two
-// cold starts from creating the same objects at once. Calendar dates are text
-// (YYYY-MM-DD) so no time zone can shift them.
+// Idempotent schema. Checked once per server process: when meta already holds
+// the current SCHEMA_VERSION no DDL runs at all, so a cold start never queues
+// behind a write. Bump SCHEMA_VERSION with every change to SCHEMA_SQL, or
+// existing databases never receive it. When DDL must run, an advisory lock
+// stops two cold starts from creating the same objects at once. Calendar dates
+// are text (YYYY-MM-DD) so no time zone can shift them.
 const DATE = `~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'`
 
 export const SCHEMA_SQL = `
@@ -126,20 +129,58 @@ create table if not exists activity (
   detail jsonb
 );
 create index if not exists activity_company on activity(company_id);
+
+insert into meta(key, value)
+select 'data_version', coalesce(max(id), 0)::text from activity
+on conflict (key) do nothing
 `
 
-export const SCHEMA_VERSION = '1'
+export const SCHEMA_VERSION = '2'
 
-export async function ensureSchema(db: Db): Promise<void> {
+// How long DDL may wait for a table lock before it gives up and tries again.
+// CREATE INDEX IF NOT EXISTS locks its table even when the index exists, so
+// without a limit a cold start waits for every open write, and it can deadlock
+// with a Replace import that locks the same tables in the other order.
+export const SCHEMA_LOCK_TIMEOUT = '3s'
+
+const RETRYABLE = new Set(['40P01', '55P03']) // deadlock detected, lock not available
+
+// The schema version stored in the database, or null when there is none yet
+// (a new database has no meta table).
+export async function storedSchemaVersion(db: Db): Promise<string | null> {
+  const t = await db.query<{ t: string | null }>(`select to_regclass('meta')::text as t`)
+  if (!t[0]?.t) return null
+  const rows = await db.query<{ value: string }>(`select value from meta where key = 'schema_version'`)
+  return rows[0]?.value ?? null
+}
+
+async function applySchema(db: Db, lockTimeout: string): Promise<void> {
   await db.tx(async (tx) => {
+    await tx.query(`select set_config('lock_timeout', $1, true)`, [lockTimeout])
     await tx.query('select pg_advisory_xact_lock(724501)')
+    // Another cold start may have finished while this one waited.
+    if ((await storedSchemaVersion(tx)) === SCHEMA_VERSION) return
     for (const statement of SCHEMA_SQL.split(';').map((s) => s.trim()).filter(Boolean)) {
       await tx.query(statement)
     }
+    // Never lowers the version, so an older build still running cannot make
+    // every newer cold start run the DDL again.
     await tx.query(
       `insert into meta(key, value) values ('schema_version', $1)
-       on conflict (key) do update set value = excluded.value`,
+       on conflict (key) do update set value = excluded.value
+       where case when meta.value ~ '^[0-9]+$' then meta.value::int < excluded.value::int else true end`,
       [SCHEMA_VERSION],
     )
   })
+}
+
+export async function ensureSchema(db: Db, opts: { lockTimeout?: string } = {}): Promise<void> {
+  if ((await storedSchemaVersion(db)) === SCHEMA_VERSION) return
+  const lockTimeout = opts.lockTimeout ?? SCHEMA_LOCK_TIMEOUT
+  try {
+    await applySchema(db, lockTimeout)
+  } catch (e) {
+    if (!RETRYABLE.has(String((e as { code?: unknown })?.code ?? ''))) throw e
+    await applySchema(db, lockTimeout)
+  }
 }

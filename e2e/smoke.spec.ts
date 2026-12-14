@@ -94,11 +94,31 @@ test('outreach journey', async ({ page, browser }) => {
   await expect(drawer.getByText('Introductory email about market data for Paris.')).toBeVisible()
   await expect(drawer.getByRole('combobox', { name: /stage/i }).first()).toHaveValue('contacted')
 
+  // Deleting that contact would undo its move: the confirmation says so.
+  // Cancelled, so nothing changes.
+  let question = ''
+  page.once('dialog', async (d) => {
+    question = d.message()
+    await d.dismiss()
+  })
+  await drawer.getByRole('button', { name: /^Delete the contact of/ }).first().click()
+  await expect.poll(() => question).toContain('goes back to Need to contact')
+  await expect(drawer.getByText('Introductory email about market data for Paris.')).toBeVisible()
+
   // The teammate sees the logged contact counted on the board.
   await expect(mate.locator('[data-stage="contacted"]').getByRole('button', { name: /Beta Campus/ })).toBeVisible({ timeout: 15_000 })
 
-  // Personal contact details are refused with a readable message.
+  // Deleting a person says their name also leaves the history. Cancelled.
   await drawer.getByRole('tab', { name: /People/ }).click()
+  page.once('dialog', async (d) => {
+    question = d.message()
+    await d.dismiss()
+  })
+  await drawer.getByRole('button', { name: 'Delete Test Person Three' }).click()
+  await expect.poll(() => question).toContain('Their name is also removed from the history.')
+  await expect(drawer.getByText('Test Person Three').first()).toBeVisible()
+
+  // Personal contact details are refused with a readable message.
   await drawer.getByRole('button', { name: /add person/i }).first().click()
   await drawer.getByLabel(/^Name/).fill('Test Person Four')
   await drawer.getByLabel(/^Title/).fill('CEO, write to test.person@beta.example')

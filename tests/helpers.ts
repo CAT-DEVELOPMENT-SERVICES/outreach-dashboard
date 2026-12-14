@@ -7,11 +7,17 @@ import { ensureSchema } from '@/lib/schema'
 // test then gets its own throwaway database.
 let counter = 0
 
-export async function freshDb(): Promise<Db> {
+// True when the tests run on a Postgres server, which can hold two
+// transactions open at once; PGlite has a single connection.
+export const onPostgres = Boolean(process.env.TEST_DATABASE_URL)
+
+// A new empty database, with the schema unless { schema: false }.
+export async function freshDb(opts: { schema?: boolean } = {}): Promise<Db> {
+  const withSchema = opts.schema ?? true
   const admin = process.env.TEST_DATABASE_URL
   if (!admin) {
     const db = await pgliteDb()
-    await ensureSchema(db)
+    if (withSchema) await ensureSchema(db)
     return db
   }
   const name = `od_test_${process.pid}_${++counter}`
@@ -22,7 +28,7 @@ export async function freshDb(): Promise<Db> {
   const url = new URL(admin)
   url.pathname = `/${name}`
   const db = postgresDb(url.toString())
-  await ensureSchema(db)
+  if (withSchema) await ensureSchema(db)
   const close = db.close
   db.close = async () => {
     await close()

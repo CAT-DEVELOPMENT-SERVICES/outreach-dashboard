@@ -1,9 +1,10 @@
-// All reads and writes. Every write runs in a transaction and records one or
-// more rows in `activity`; the highest activity id is the data version that
-// clients poll to know when to refresh.
+// All reads and writes. Every write runs in a transaction (writeTx) and records
+// one or more rows in `activity`; the transaction then moves on the data
+// version in `meta` that clients poll to know when to refresh.
 
 import { z } from 'zod'
 import type { Db, Row } from './db'
+import { contactDeleteEffects, sameNextStep } from './derive'
 import { guardRecord } from './guard'
 import {
   CompanyMatcher,
@@ -156,15 +157,52 @@ const label = (f: string) => FIELD_LABEL[f] ?? f.replace(/_/g, ' ')
 
 // ---------------------------------------------------------------- helpers
 
+// Transactions opened by writeTx, and those of them that recorded activity.
+const writing = new WeakSet<Db>()
+const logged = new WeakSet<Db>()
+
+// The single place that writes activity rows. It marks its transaction, so the
+// data version moves on when that transaction ends.
 async function logActivity(
   tx: Db,
   a: { actor: string; action: string; entity: string; entityId: string; companyId: string | null; summary: string; detail?: unknown },
 ) {
+  if (!writing.has(tx)) throw new Error('Activity is recorded only inside writeTx.')
   await tx.query(
     `insert into activity(actor, action, entity, entity_id, company_id, summary, detail)
      values ($1, $2, $3, $4, $5, $6, $7::text::jsonb)`,
     [a.actor, a.action, a.entity, a.entityId, a.companyId, a.summary, a.detail === undefined ? null : JSON.stringify(a.detail)],
   )
+  logged.add(tx)
+}
+
+// The data version clients poll is a counter in meta. Every write transaction
+// moves it on as its last statement. The row lock makes writers queue there, so
+// versions follow commit order: a client that read version v before its data
+// holds every change up to v, and any later commit shows a higher version. It
+// never falls below the highest activity id, the version before the counter
+// existed, so tabs opened earlier keep refreshing. Bumping last also means no
+// writer waits for another lock while it holds this one, so it cannot deadlock.
+const VERSION_KEY = 'data_version'
+
+async function bumpVersion(tx: Db): Promise<void> {
+  await tx.query(
+    `insert into meta(key, value)
+     select $1, coalesce(max(id), 0)::text from activity
+     on conflict (key) do update set value = greatest(meta.value::bigint + 1, excluded.value::bigint)::text`,
+    [VERSION_KEY],
+  )
+}
+
+// Every write runs here: one transaction, and the version bump at its end when
+// the write recorded activity (a write that changed nothing records none).
+async function writeTx<T>(db: Db, fn: (tx: Db) => Promise<T>): Promise<T> {
+  return db.tx(async (tx) => {
+    writing.add(tx)
+    const out = await fn(tx)
+    if (logged.has(tx)) await bumpVersion(tx)
+    return out
+  })
 }
 
 type IdTable = ChildTable | 'companies'
@@ -276,12 +314,17 @@ export async function sessionKey(db: Db): Promise<string> {
 }
 
 export async function getVersion(db: Db): Promise<number> {
-  const rows = await db.query<{ v: number }>('select coalesce(max(id), 0)::int as v from activity')
+  const rows = await db.query<{ v: number }>(
+    `select coalesce((select value::bigint from meta where key = $1), (select max(id) from activity), 0)::int as v`,
+    [VERSION_KEY],
+  )
   return rows[0]?.v ?? 0
 }
 
 export async function getState(db: Db): Promise<DashboardState> {
   return db.tx(async (tx) => {
+    // The version first: each later statement sees at least everything up to
+    // it, so a client never holds a version newer than its data.
     const version = await getVersion(tx)
     const [companies, people, projects, software, sources, interactions, activity] = await Promise.all([
       tx.query<Company>(`${COMPANY_SELECT} order by lower(c.name)`),
@@ -303,7 +346,7 @@ export async function getState(db: Db): Promise<DashboardState> {
 export async function createCompany(db: Db, input: unknown, actor: string): Promise<Company> {
   const data = parse(CompanyCreate, input)
   guard('companies', data)
-  return db.tx(async (tx) => {
+  return writeTx(db, async (tx) => {
     // The same match as a research file, so one developer is never added twice.
     await lockTables(tx, ['companies'])
     const hit = (await companyMatcher(tx)).find(data.name, data.website)
@@ -322,7 +365,7 @@ export async function createCompany(db: Db, input: unknown, actor: string): Prom
 export async function updateCompany(db: Db, id: string, input: unknown, actor: string): Promise<Company> {
   const patch = parse(CompanyPatch, input) as Row
   guard('companies', patch)
-  return db.tx(async (tx) => {
+  return writeTx(db, async (tx) => {
     if (typeof patch.name === 'string' || typeof patch.website === 'string') await lockTables(tx, ['companies'])
     const rows = await tx.query<Company>('select * from companies where id = $1 for update', [id])
     const before = rows[0]
@@ -364,7 +407,7 @@ export async function createChild(db: Db, table: ChildTable, input: unknown, act
   const spec = CHILD_SCHEMAS[table]
   const data = parse(spec.create as z.ZodType<Row>, input)
   guard(table, data)
-  return db.tx(async (tx) => {
+  return writeTx(db, async (tx) => {
     const company = await requireCompany(tx, String(data.company_id))
     const id = await nextId(tx, table)
     const fields = Object.keys(data)
@@ -390,7 +433,7 @@ export async function updateChild(db: Db, table: ChildTable, id: string, input: 
   const spec = CHILD_SCHEMAS[table]
   const patch = parse(spec.patch as z.ZodType<Row>, input)
   guard(table, patch)
-  return db.tx(async (tx) => {
+  return writeTx(db, async (tx) => {
     const rows = await tx.query(`select * from ${table} where id = $1 for update`, [id])
     const before = rows[0]
     if (!before) throw new HttpError(404, `No ${spec.label} ${id}`)
@@ -407,7 +450,12 @@ export async function updateChild(db: Db, table: ChildTable, id: string, input: 
       entityId: id,
       companyId: String(before.company_id),
       summary: `edited ${spec.label} ${String(before[spec.nameField] || id)}: ${changed.map(label).join(', ')}`,
-      detail: Object.fromEntries(changed.map((f) => [f, { from: before[f] ?? null, to: patch[f] ?? null }])),
+      // For a person, which fields changed but never their values, so nothing
+      // about them outlives a delete (redactPeopleHistory).
+      detail:
+        table === 'people'
+          ? { fields: changed }
+          : Object.fromEntries(changed.map((f) => [f, { from: before[f] ?? null, to: patch[f] ?? null }])),
     })
     const after = await tx.query(`select * from ${table} where id = $1`, [id])
     return after[0]
@@ -416,10 +464,23 @@ export async function updateChild(db: Db, table: ChildTable, id: string, input: 
 
 export async function deleteChild(db: Db, table: ChildTable, id: string, actor: string): Promise<void> {
   const spec = CHILD_SCHEMAS[table]
-  await db.tx(async (tx) => {
+  await writeTx(db, async (tx) => {
     const rows = await tx.query(`delete from ${table} where id = $1 returning *`, [id])
     const gone = rows[0]
     if (!gone) throw new HttpError(404, `No ${spec.label} ${id}`)
+    if (table === 'people') {
+      // Deleting a person erases them: the history keeps only their id.
+      await redactPeopleHistory(tx, [{ id, name: String(gone.name) }])
+      await logActivity(tx, {
+        actor,
+        action: 'delete',
+        entity: 'person',
+        entityId: id,
+        companyId: String(gone.company_id),
+        summary: `removed ${personRef(id)}`,
+      })
+      return
+    }
     await logActivity(tx, {
       actor,
       action: 'delete',
@@ -432,13 +493,118 @@ export async function deleteChild(db: Db, table: ChildTable, id: string, actor: 
   })
 }
 
+// ---------------------------------------------------------------- person history
+
+// How the history names a person once they are deleted: by id only.
+const personRef = (id: string) => `a person (${id})`
+
+// The fields an edit row names: { fields: [...] } since this rule, or the keys
+// of { field: { from, to } } in rows written before it.
+function detailFields(detail: unknown): string[] {
+  let d = detail
+  if (typeof d === 'string') {
+    try {
+      d = JSON.parse(d)
+    } catch {
+      return []
+    }
+  }
+  if (!d || typeof d !== 'object') return []
+  const fields = (d as { fields?: unknown }).fields
+  if (Array.isArray(fields)) return fields.map(String)
+  return Object.keys(d)
+}
+
+// Removes people's names and recorded values from the history
+// (docs/decisions/2026-12-14-person-history-retention.md). Rows about a person
+// get a summary that names them by id and no detail; rows of logged contacts
+// with them lose their detail, and their name if a summary holds it. 'all'
+// covers every person row, for Replace, which swaps out the people table.
+async function redactPeopleHistory(tx: Db, people: { id: string; name: string }[] | 'all'): Promise<void> {
+  const list = people === 'all' ? await tx.query<{ id: string; name: string }>('select id, name from people') : people
+  const names = new Map(list.map((p) => [p.id, p.name]))
+  const ids = people === 'all' ? null : JSON.stringify(list.map((p) => p.id))
+  const rows = await tx.query<{ id: number; action: string; entity: string; entity_id: string; summary: string; detail: unknown }>(
+    `select id, action, entity, entity_id, summary, detail from activity
+     where (entity = 'person' and ($1::text is null or entity_id in (select jsonb_array_elements_text($1::text::jsonb))))
+        or (entity = 'interaction' and detail->>'person_id' is not null
+            and ($1::text is null or detail->>'person_id' in (select jsonb_array_elements_text($1::text::jsonb))))`,
+    [ids],
+  )
+  const rewrites: { id: number; summary: string }[] = []
+  for (const r of rows) {
+    if (r.entity === 'person') {
+      const ref = personRef(r.entity_id)
+      // Already redacted: keep it, so a second pass cannot lose its field list.
+      if (r.detail === null && r.summary.includes(ref)) continue
+      const fields = detailFields(r.detail)
+      const summary =
+        r.action === 'create'
+          ? `added ${ref}`
+          : r.action === 'delete'
+            ? `removed ${ref}`
+            : fields.length
+              ? `edited ${ref}: ${fields.map(label).join(', ')}`
+              : `edited ${ref}`
+      rewrites.push({ id: r.id, summary })
+    } else {
+      const pid = String((typeof r.detail === 'string' ? JSON.parse(r.detail) : (r.detail as Row)).person_id)
+      const name = names.get(pid)?.trim()
+      rewrites.push({ id: r.id, summary: name ? r.summary.split(name).join(personRef(pid)) : r.summary })
+    }
+  }
+  if (!rewrites.length) return
+  await tx.query(
+    `update activity a set summary = x.summary, detail = null
+     from jsonb_to_recordset($1::text::jsonb) as x(id int, summary text)
+     where a.id = x.id`,
+    [JSON.stringify(rewrites)],
+  )
+}
+
 // ---------------------------------------------------------------- interactions
+
+// The company row, locked until the transaction ends, so a stage move or next
+// step decided from it cannot overwrite a teammate's change made meanwhile.
+async function lockCompany(tx: Db, id: string): Promise<Company> {
+  const rows = await tx.query<Company>('select * from companies where id = $1 for update', [id])
+  if (!rows[0]) throw new HttpError(404, `No company ${id}`)
+  return rows[0]
+}
+
+// Applies the follow-on changes of a logged contact to its company, with their
+// own activity row.
+async function followOn(tx: Db, company: Company, patch: Row, actor: string, cause: string): Promise<void> {
+  const changed = changedFields(company as unknown as Row, patch)
+  if (!changed.length) return
+  await tx.query(
+    `update companies set ${setClause(changed, 2)}, updated_at = now(), updated_by = $${changed.length + 2} where id = $1`,
+    [company.id, ...changed.map((f) => patch[f]), actor],
+  )
+  await logActivity(tx, {
+    actor,
+    action: changed.includes('stage') ? 'stage' : 'update',
+    entity: 'company',
+    entityId: company.id,
+    companyId: company.id,
+    summary: `${describeChanges(changed, company as unknown as Row, { ...company, ...patch })} (${cause})`,
+    detail: Object.fromEntries(changed.map((f) => [f, { from: (company as unknown as Row)[f] ?? null, to: patch[f] ?? null }])),
+  })
+}
+
+async function outboundCount(tx: Db, companyId: string): Promise<number> {
+  const rows = await tx.query<{ n: number }>(
+    `select count(*)::int as n from interactions where company_id = $1 and direction = 'Outbound'`,
+    [companyId],
+  )
+  return rows[0]?.n ?? 0
+}
 
 export async function createInteraction(db: Db, input: unknown, actor: string): Promise<Interaction> {
   const data = parse(InteractionCreate, input)
   guard('interactions', data)
-  return db.tx(async (tx) => {
-    const company = await requireCompany(tx, data.company_id)
+  return writeTx(db, async (tx) => {
+    const company = await lockCompany(tx, data.company_id)
     if (data.person_id) {
       const p = await tx.query<{ company_id: string }>('select company_id from people where id = $1', [data.person_id])
       if (!p.length) throw new HttpError(400, `No person ${data.person_id}`)
@@ -470,29 +636,16 @@ export async function createInteraction(db: Db, input: unknown, actor: string): 
       summary: `logged ${data.direction.toLowerCase()} ${data.channel.toLowerCase()} with ${company.name}`,
     })
 
-    // Follow-on changes to the company, each recorded in the activity log.
-    const companyPatch: Row = {}
-    if (data.direction === 'Outbound' && company.stage === 'need_to_contact') companyPatch.stage = 'contacted'
-    if (data.next_step) companyPatch.next_step = data.next_step
-    if (data.next_step_due) companyPatch.next_step_due = data.next_step_due
-    const changed = changedFields(company as unknown as Row, companyPatch)
-    if (changed.length) {
-      await tx.query(
-        `update companies set ${setClause(changed, 2)}, updated_at = now(), updated_by = $${changed.length + 2} where id = $1`,
-        [company.id, ...changed.map((f) => companyPatch[f]), actor],
-      )
-      await logActivity(tx, {
-        actor,
-        action: changed.includes('stage') ? 'stage' : 'update',
-        entity: 'company',
-        entityId: company.id,
-        companyId: company.id,
-        summary: `${describeChanges(changed, company as unknown as Row, { ...company, ...companyPatch })} (from logged contact)`,
-        detail: Object.fromEntries(
-          changed.map((f) => [f, { from: (company as unknown as Row)[f] ?? null, to: companyPatch[f] ?? null }]),
-        ),
-      })
+    // Follow-on changes to the company. A next step and its due date are a
+    // pair: a contact that gives either sets both, so a new step never keeps
+    // the old step's date (docs/decisions/2026-12-14-contact-next-step-pair.md).
+    const patch: Row = {}
+    if (data.direction === 'Outbound' && company.stage === 'need_to_contact') patch.stage = 'contacted'
+    if (interaction.next_step || interaction.next_step_due) {
+      patch.next_step = interaction.next_step
+      patch.next_step_due = interaction.next_step_due ?? null
     }
+    await followOn(tx, company, patch, actor, 'from logged contact')
     return interaction
   })
 }
@@ -500,10 +653,12 @@ export async function createInteraction(db: Db, input: unknown, actor: string): 
 export async function updateInteraction(db: Db, id: number, input: unknown, actor: string): Promise<Interaction> {
   const patch = parse(InteractionPatch, input) as Row
   guard('interactions', patch)
-  return db.tx(async (tx) => {
+  return writeTx(db, async (tx) => {
+    // The contact first, then its company: the order Replace takes them in.
     const rows = await tx.query<Interaction>('select * from interactions where id = $1 for update', [id])
     const before = rows[0]
     if (!before) throw new HttpError(404, `No logged contact ${id}`)
+    const company = await lockCompany(tx, before.company_id)
     if (patch.person_id) {
       const p = await tx.query<{ company_id: string }>('select company_id from people where id = $1', [patch.person_id])
       if (!p.length || p[0].company_id !== before.company_id) throw new HttpError(400, `${String(patch.person_id)} is not at this company`)
@@ -514,6 +669,7 @@ export async function updateInteraction(db: Db, id: number, input: unknown, acto
       `update interactions set ${setClause(changed, 2)}, updated_at = now() where id = $1 returning *`,
       [id, ...changed.map((f) => patch[f])],
     )
+    const after = updated[0]
     await logActivity(tx, {
       actor,
       action: 'update',
@@ -522,15 +678,31 @@ export async function updateInteraction(db: Db, id: number, input: unknown, acto
       companyId: before.company_id,
       summary: `edited logged contact of ${before.date}: ${changed.map(label).join(', ')}`,
     })
-    return updated[0]
+
+    // The company follows while its next step is still the one this contact
+    // set; a step changed since, by hand or by a later contact, is left alone.
+    const companyPatch: Row = {}
+    if ((changed.includes('next_step') || changed.includes('next_step_due')) && sameNextStep(company, before)) {
+      companyPatch.next_step = after.next_step
+      companyPatch.next_step_due = after.next_step_due ?? null
+    }
+    if (changed.includes('direction')) {
+      if (after.direction === 'Outbound' && company.stage === 'need_to_contact') companyPatch.stage = 'contacted'
+      else if (before.direction === 'Outbound' && company.stage === 'contacted' && (await outboundCount(tx, company.id)) === 0) {
+        companyPatch.stage = 'need_to_contact'
+      }
+    }
+    await followOn(tx, company, companyPatch, actor, 'from edited contact')
+    return after
   })
 }
 
 export async function deleteInteraction(db: Db, id: number, actor: string): Promise<void> {
-  await db.tx(async (tx) => {
+  await writeTx(db, async (tx) => {
     const rows = await tx.query<Interaction>('delete from interactions where id = $1 returning *', [id])
     const gone = rows[0]
     if (!gone) throw new HttpError(404, `No logged contact ${id}`)
+    const company = await lockCompany(tx, gone.company_id)
     await logActivity(tx, {
       actor,
       action: 'delete',
@@ -540,6 +712,17 @@ export async function deleteInteraction(db: Db, id: number, actor: string): Prom
       summary: `removed logged ${gone.direction.toLowerCase()} ${gone.channel.toLowerCase()} of ${gone.date}`,
       detail: gone,
     })
+
+    // Undo what the contact did to its company while nothing else changed it:
+    // its next step, and the move to Contacted once no outbound contact is left.
+    const effects = contactDeleteEffects(gone, company, await outboundCount(tx, company.id))
+    const companyPatch: Row = {}
+    if (effects.clearsNextStep) {
+      companyPatch.next_step = ''
+      companyPatch.next_step_due = null
+    }
+    if (effects.backToNeedToContact) companyPatch.stage = 'need_to_contact'
+    await followOn(tx, company, companyPatch, actor, 'from deleted contact')
   })
 }
 
@@ -877,7 +1060,7 @@ export async function importData(
   })
   const skipped: string[] = []
 
-  return db.tx(async (tx) => {
+  return writeTx(db, async (tx) => {
     // The same locks as nextId, so ids written from the file cannot race an id
     // given out by Add developer or a research import.
     await lockTables(tx, ID_TABLES)
@@ -892,6 +1075,8 @@ export async function importData(
     const counts: ImportResult['counts'] = {}
 
     if (mode === 'replace') {
+      // The history outlives a Replace; the people it names do not.
+      await redactPeopleHistory(tx, 'all')
       for (const t of ['interactions', 'software', 'sources', 'projects', 'people', 'companies']) await tx.query(`delete from ${t}`)
       for (const [table, rows] of tables) {
         counts[table] = { inserted: await insertRows(tx, table, rows, fieldsOf(table), actor), updated: 0, unchanged: 0 }
@@ -1043,7 +1228,7 @@ export async function importResearch(db: Db, input: unknown, actor: string): Pro
   }
 
   const today = new Date().toISOString().slice(0, 10)
-  return db.tx(async (tx) => {
+  return writeTx(db, async (tx) => {
     const result: ResearchImportResult = {
       companies: { created: [], matched: [] },
       added: { people: 0, projects: 0, software: 0, sources: 0 },

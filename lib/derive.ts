@@ -1,5 +1,6 @@
 // Pure helpers shared by the views. No React here, so they are unit-tested.
 
+import { stageLabel } from './stages'
 import type { Company, DashboardState, Interaction, Person, Project, Software, Source } from './types'
 
 export interface CompanyIndex {
@@ -44,6 +45,47 @@ export function splitList(value: string): string[] {
 
 export function isOverdue(c: Pick<Company, 'next_step_due'>, todayIso: string): boolean {
   return Boolean(c.next_step_due && c.next_step_due < todayIso)
+}
+
+// A next step and its due date are a pair (no step is '', no date is null).
+// True when the company's pair is the one the contact carries.
+export function sameNextStep(
+  c: Pick<Company, 'next_step' | 'next_step_due'>,
+  i: Pick<Interaction, 'next_step' | 'next_step_due'>,
+): boolean {
+  return (c.next_step ?? '') === (i.next_step ?? '') && (c.next_step_due ?? null) === (i.next_step_due ?? null)
+}
+
+// What deleting a logged contact also changes on its company, as the server
+// does it (deleteInteraction in lib/repo.ts). outboundLeft counts the
+// company's outbound contacts once this one is gone.
+export function contactDeleteEffects(
+  i: Pick<Interaction, 'direction' | 'next_step' | 'next_step_due'>,
+  c: Pick<Company, 'stage' | 'next_step' | 'next_step_due'>,
+  outboundLeft: number,
+): { clearsNextStep: boolean; backToNeedToContact: boolean } {
+  return {
+    clearsNextStep: Boolean(i.next_step || i.next_step_due) && sameNextStep(c, i),
+    backToNeedToContact: i.direction === 'Outbound' && c.stage === 'contacted' && outboundLeft === 0,
+  }
+}
+
+// The confirmation before deleting a logged contact: says what else changes.
+// outbound counts the company's outbound contacts, this one included.
+export function deleteContactQuestion(
+  what: string,
+  i: Pick<Interaction, 'direction' | 'next_step' | 'next_step_due'>,
+  c: Pick<Company, 'stage' | 'next_step' | 'next_step_due'>,
+  outbound: number,
+): string {
+  const effects = contactDeleteEffects(i, c, outbound - (i.direction === 'Outbound' ? 1 : 0))
+  const parts = [`Delete the ${what}?`]
+  if (effects.clearsNextStep) parts.push("The company's next step and due date, which this contact set, are cleared.")
+  if (effects.backToNeedToContact) {
+    parts.push(`No other outbound contact is logged, so the company goes back to ${stageLabel('need_to_contact')}.`)
+  }
+  parts.push('The count of contacts goes down by one.')
+  return parts.join(' ')
 }
 
 export function isDueSoon(c: Pick<Company, 'next_step_due'>, todayIso: string, days = 7): boolean {

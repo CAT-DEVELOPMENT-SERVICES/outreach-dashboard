@@ -1,7 +1,8 @@
 'use client'
 
+import { deleteContactQuestion } from '@/lib/derive'
 import { CHANNELS, DIRECTIONS, stageLabel } from '@/lib/stages'
-import type { Interaction, Person } from '@/lib/types'
+import type { Company, Interaction, Person } from '@/lib/types'
 import { Value, formatDate, timeAgo } from '../ui'
 import { RecordForm, SectionHead, ShowMore, changedFields, plural, trimAll, useConfirmDelete, useInlineForm, useRun } from './shared'
 import type { FieldSpec } from './shared'
@@ -74,7 +75,8 @@ export default function OutreachTab({ company, idx, actions, todayIso }: TabProp
         <h3 id={`drawer-${company.id}-log`}>Log a contact</h3>
         <p className={`muted small ${styles.flush}`}>
           Logging the first outbound contact moves the company from {stageLabel('need_to_contact')} to {stageLabel('contacted')}. A next
-          step entered here becomes the company&apos;s next step.
+          step or due date entered here replaces the company&apos;s next step and due date, both together. Editing or deleting the contact
+          later changes them too, unless they were changed since.
         </p>
         <RecordForm
           label="Log a contact"
@@ -107,7 +109,15 @@ export default function OutreachTab({ company, idx, actions, todayIso }: TabProp
         {entries.length > 0 && (
           <ol className={styles.timeline}>
             {entries.map((i) => (
-              <ContactEntry key={i.id} entry={i} fields={fields} person={i.person_id ? idx.personById.get(i.person_id) : undefined} actions={actions} />
+              <ContactEntry
+                key={i.id}
+                entry={i}
+                company={company}
+                outbound={out}
+                fields={fields}
+                person={i.person_id ? idx.personById.get(i.person_id) : undefined}
+                actions={actions}
+              />
             ))}
           </ol>
         )}
@@ -118,11 +128,15 @@ export default function OutreachTab({ company, idx, actions, todayIso }: TabProp
 
 function ContactEntry({
   entry: i,
+  company,
+  outbound,
   fields,
   person,
   actions,
 }: {
   entry: Interaction
+  company: Company
+  outbound: number
   fields: FieldSpec[]
   person: Person | undefined
   actions: TabProps['actions']
@@ -174,7 +188,9 @@ function ContactEntry({
             type="button"
             className="btn btn-sm btn-danger"
             aria-label={`Delete the ${what}`}
-            onClick={() => void confirmDelete(`Delete the ${what}? The count of contacts goes down by one.`, () => actions.deleteContact(i.id), 'Contact deleted')}
+            onClick={() =>
+              void confirmDelete(deleteContactQuestion(what, i, company, outbound), () => actions.deleteContact(i.id), 'Contact deleted')
+            }
           >
             Delete
           </button>
