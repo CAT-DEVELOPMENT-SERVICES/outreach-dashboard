@@ -201,6 +201,13 @@ dl.kvCompact {
   cursor: pointer;
 }
 
+.formError {
+  margin: 10px 0 0;
+}
+.flush {
+  margin: 0;
+}
+
 /* Overdue next step */
 .overdueText {
   color: var(--danger);

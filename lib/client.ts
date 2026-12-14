@@ -90,9 +90,13 @@ export function useDashboard(): {
     dedupingInterval: 500,
   })
 
+  // Versions only grow, so refetch only when the server is ahead of what we
+  // hold; a state fetched after the last poll must not trigger another fetch.
+  const serverVersion = ver?.version
+  const localVersion = state?.version
   useEffect(() => {
-    if (ver && state && ver.version !== state.version) void mutate()
-  }, [ver, state, mutate])
+    if (serverVersion !== undefined && localVersion !== undefined && serverVersion > localVersion) void mutate()
+  }, [serverVersion, localVersion, mutate])
 
   const patchCompanyLocally = useCallback(
     (id: string, patch: Partial<Company>) => (cur: DashboardState | undefined) =>

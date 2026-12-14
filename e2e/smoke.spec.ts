@@ -1,0 +1,90 @@
+import { expect, test, type Page } from '@playwright/test'
+import path from 'node:path'
+
+// One journey through the built app with synthetic data: sign in, import,
+// drag a company to another stage, log a contact, open the graph, and see a
+// teammate's change arrive without reloading.
+
+const PASSWORD = 'e2e-team-password-long'
+
+async function signIn(page: Page, name: string) {
+  await page.goto('/')
+  await expect(page).toHaveURL(/\/login/)
+  await page.getByLabel('Your name').fill(name)
+  await page.getByLabel('Team password').fill(PASSWORD)
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page).toHaveURL(/\/$|\/\?/)
+}
+
+test('wrong password is refused', async ({ page }) => {
+  await page.goto('/login')
+  await page.getByLabel('Your name').fill('Someone')
+  await page.getByLabel('Team password').fill('not the password')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page.getByRole('alert')).toContainText('Wrong password')
+})
+
+test('outreach journey', async ({ page, browser }) => {
+  await signIn(page, 'E2E Tester')
+  await expect(page.getByText('No companies yet')).toBeVisible()
+
+  // Import the synthetic research file.
+  await page.goto('/import')
+  await page.locator('input[type=file]').setInputFiles(path.join(__dirname, 'fixture.json'))
+  await expect(page.getByText(/3\b/).first()).toBeVisible()
+  await page.getByRole('button', { name: /^import/i }).click()
+  await expect(page.getByText(/inserted/i).first()).toBeVisible()
+
+  // Board shows the companies in Need to contact.
+  await page.goto('/')
+  const block = page.getByRole('button', { name: /Alpha Data Centres/ }).first()
+  await expect(block).toBeVisible()
+
+  // Drag Alpha to Contacted.
+  const target = page.locator('[data-stage="contacted"]').first()
+  const from = await block.boundingBox()
+  const to = await target.boundingBox()
+  if (!from || !to) throw new Error('board not laid out')
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(from.x + from.width / 2 + 20, from.y + from.height / 2 + 10, { steps: 5 })
+  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 15 })
+  await page.mouse.up()
+  await expect(target.getByRole('button', { name: /Alpha Data Centres/ })).toBeVisible()
+
+  // A teammate in another browser sees the move without reloading.
+  const other = await browser.newContext()
+  const mate = await other.newPage()
+  await signIn(mate, 'Teammate')
+  await expect(mate.locator('[data-stage="contacted"]').getByRole('button', { name: /Alpha Data Centres/ })).toBeVisible()
+
+  // Open Beta, log a contact; the first outbound contact moves it to Contacted.
+  await page.getByRole('button', { name: /Beta Campus/ }).first().click()
+  const drawer = page.getByRole('dialog', { name: /Beta Campus/ })
+  await expect(drawer).toBeVisible()
+  await drawer.getByRole('tab', { name: /Outreach/ }).click()
+  await drawer.getByLabel(/Summary/).fill('Introductory email about market data for Paris.')
+  await drawer.getByRole('button', { name: /log contact|log a contact|save contact/i }).click()
+  await expect(drawer.getByText('Introductory email about market data for Paris.')).toBeVisible()
+  await expect(drawer.getByRole('combobox', { name: /stage/i }).first()).toHaveValue('contacted')
+
+  // The teammate sees the logged contact counted on the board.
+  await expect(mate.locator('[data-stage="contacted"]').getByRole('button', { name: /Beta Campus/ })).toBeVisible({ timeout: 15_000 })
+
+  // Personal contact details are refused with a readable message.
+  await drawer.getByRole('tab', { name: /People/ }).click()
+  await drawer.getByRole('button', { name: /add person/i }).first().click()
+  await drawer.getByLabel(/^Name/).fill('Test Person Four')
+  await drawer.getByLabel(/^Title/).fill('CEO, write to test.person@beta.example')
+  await drawer.getByRole('button', { name: /^(add|save)( person)?$/i }).click()
+  await expect(page.getByText(/Personal contact details are not stored/).first()).toBeVisible()
+
+  await page.keyboard.press('Escape')
+  await expect(drawer).toBeHidden()
+
+  // Graph renders a canvas.
+  await page.getByRole('tab', { name: 'Graph' }).click()
+  await expect(page.locator('canvas').first()).toBeVisible()
+
+  await other.close()
+})
