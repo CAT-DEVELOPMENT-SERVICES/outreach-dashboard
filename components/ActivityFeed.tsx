@@ -99,7 +99,7 @@ export default function ActivityFeed(props: ActivityFeedProps) {
             aria-pressed={filter === f.id}
             onClick={() => setFilter(f.id)}
           >
-            {f.label}
+            {f.label}{' '}
             <span className={styles.count}>{counts.get(f.id) ?? 0}</span>
           </button>
         ))}

@@ -6,13 +6,6 @@
   gap: 12px;
 }
 
-.head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-}
-
 .hint {
   margin: 0;
   font-size: var(--fs-xs);

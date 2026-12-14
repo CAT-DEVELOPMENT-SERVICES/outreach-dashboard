@@ -40,12 +40,19 @@ const collator = new Intl.Collator('en-GB', { sensitivity: 'base', numeric: true
 
 const cx = (...names: (string | false | null | undefined)[]) => names.filter(Boolean).join(' ')
 
+// A part recorded literally as "not public" counts as blank, so a fully unknown
+// value shows the "not public" badge instead of plain text.
+const isNotPublic = (v: string) => /^not public$/i.test(v.trim())
+const known = (v: string) => (isNotPublic(v) ? '' : v.trim())
+
 function hqText(c: Company): string {
-  return [c.hq_city.trim(), c.hq_country.trim()].filter(Boolean).join(', ')
+  return [known(c.hq_city), known(c.hq_country)].filter(Boolean).join(', ')
 }
 
 function marketsText(c: Company): string {
-  return splitList(c.markets).join(', ')
+  return splitList(c.markets)
+    .filter((m) => !isNotPublic(m))
+    .join(', ')
 }
 
 // The value a column sorts by. null means blank: blanks always sort last.
@@ -149,7 +156,7 @@ export function companiesCsv(companies: Company[], todayIso: string): string {
 
 function downloadText(filename: string, text: string, type: string) {
   // The byte order mark lets spreadsheet programs read accented names as UTF-8.
-  const blob = new Blob(['﻿', text], { type })
+  const blob = new Blob(['\uFEFF', text], { type })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
