@@ -199,6 +199,36 @@ describe('companies', () => {
     expect((await getState(db)).companies).toHaveLength(3)
   })
 
+  it('refuses a website edit to the host of another developer, as Add developer does', async () => {
+    const other = await createCompany(db, { name: 'Other Co' }, 'A')
+    await expect(updateCompany(db, other.id, { website: 'https://www.alpha.example/x' }, 'A')).rejects.toMatchObject({
+      status: 409,
+      message: 'alpha.example is the website of Alpha Data Centres (C001), already on the board.',
+    })
+    expect((await getState(db)).companies.find((x) => x.id === other.id)!.website).toBe('')
+    const c = await updateCompany(db, other.id, { website: 'https://other.example' }, 'A')
+    expect(c.website).toBe('https://other.example')
+    // Another page on a developer's own host is fine.
+    const a = await updateCompany(db, 'C001', { website: 'https://www.alpha.example/en' }, 'A')
+    expect(a.website).toBe('https://www.alpha.example/en')
+  })
+
+  it('treats Greek and Cyrillic names like Latin ones: case and accents ignored, never empty', async () => {
+    const greek = await createCompany(db, { name: 'Δέλτα Ενέργεια' }, 'A')
+    expect(greek.id).toBe('C003')
+    await expect(createCompany(db, { name: 'ΔΕΛΤΑ ΕΝΕΡΓΕΙΑ' }, 'A')).rejects.toMatchObject({
+      status: 409,
+      message: 'ΔΕΛΤΑ ΕΝΕΡΓΕΙΑ is already on the board as Δέλτα Ενέργεια (C003).',
+    })
+    await expect(createCompany(db, { name: 'Δέλτα Ενέργεια' }, 'A')).rejects.toMatchObject({ status: 409 })
+    await expect(updateCompany(db, 'C002', { name: 'δέλτα ενέργεια' }, 'A')).rejects.toMatchObject({ status: 409 })
+    const cyrillic = await createCompany(db, { name: 'Северный Дата-центр' }, 'A')
+    expect(cyrillic.id).toBe('C004')
+    await expect(createCompany(db, { name: 'СЕВЕРНЫЙ ДАТА ЦЕНТР' }, 'A')).rejects.toMatchObject({ status: 409 })
+    // A different Greek name is a different developer.
+    expect((await createCompany(db, { name: 'Άλφα Ενέργεια' }, 'A')).id).toBe('C005')
+  })
+
   it('refuses a rename to the name of another developer on the board', async () => {
     await expect(updateCompany(db, 'C002', { name: 'Alpha Data Centres Ltd' }, 'A')).rejects.toMatchObject({
       status: 409,
@@ -338,23 +368,40 @@ describe('merge import integrity', () => {
     expect((await getState(db)).people.find((x) => x.id === 'P002')!.company_id).toBe('C002')
   })
 
-  it('accepts the same developer under another spelling or by website, and never renames it', async () => {
+  it('accepts the same developer under another spelling or another website, and never renames it', async () => {
     const file = sampleFile()
     file.companies[0].name = 'ALPHA DATA CENTRES SAS'
-    file.companies[1].name = 'Beta'
-    ;(file.companies[1] as Record<string, unknown>).website = 'https://beta.example'
+    file.companies[1].name = 'Béta Campus Group'
+    ;(file.companies[1] as Record<string, unknown>).website = 'https://beta-old.example'
     file.people[0].name = 'executive one'
     file.people[0].title = 'Chief Executive Officer'
     await updateCompany(db, 'C002', { website: 'https://www.beta.example/en' }, 'A')
     const r = await importData(db, file, 'merge', 'T')
     expect(r.counts.people).toEqual({ inserted: 0, updated: 1, unchanged: 1 })
     const s = await getState(db)
-    expect(s.companies.map((c) => [c.id, c.name])).toEqual([
-      ['C001', 'Alpha Data Centres'],
-      ['C002', 'Beta Campus'],
+    expect(s.companies.map((c) => [c.id, c.name, c.website])).toEqual([
+      ['C001', 'Alpha Data Centres', 'https://alpha.example'],
+      ['C002', 'Beta Campus', 'https://www.beta.example/en'],
     ])
     const p = s.people.find((x) => x.id === 'P001')!
     expect([p.name, p.title]).toEqual(['Executive One', 'Chief Executive Officer'])
+  })
+
+  it('refuses an id whose developer shares only the website host, such as a sister company', async () => {
+    const gamma = await createCompany(db, { name: 'Gamma Manual', website: 'https://group.example/gamma' }, 'A')
+    expect(gamma.id).toBe('C003')
+    await updateCompany(db, 'C003', { segment: 'Colocation', fit_notes: 'Gamma notes' }, 'A')
+    const v0 = await getVersion(db)
+    const file = fileWith({
+      companies: [{ id: 'C003', name: 'Delta Sister', website: 'https://www.group.example/delta', segment: 'Hyperscale', fit_notes: 'Delta notes' }],
+    })
+    await expect(importData(db, file, 'merge', 'T')).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringContaining('1 id in the file already belongs to a different record here. C003 is "Gamma Manual" here but "Delta Sister" in the file.'),
+    })
+    expect(await getVersion(db)).toBe(v0)
+    const c = (await getState(db)).companies.find((x) => x.id === 'C003')!
+    expect([c.name, c.segment, c.fit_notes, c.website]).toEqual(['Gamma Manual', 'Colocation', 'Gamma notes', 'https://group.example/gamma'])
   })
 
   it('matches projects, tools and sources by company and name, tool, link or title', async () => {
@@ -362,8 +409,9 @@ describe('merge import integrity', () => {
     renamed.projects[0].name = 'LON9'
     renamed.software[0].tool = 'Other DCIM'
     renamed.sources[0].url = 'https://alpha.example/other'
+    renamed.sources[0].title = 'Press release'
     await expect(importData(db, renamed, 'merge', 'T')).rejects.toThrow(
-      /3 ids .*J001 is "PAR1" at C001 here but "LON9" at C001 in the file; S001 is "Schneider EcoStruxure" at C001 here but "Other DCIM" at C001 in the file; R001 is "Annual report 2025" at C001 here but "Annual report 2025" at C001 in the file/,
+      /3 ids .*J001 is "PAR1" at C001 here but "LON9" at C001 in the file; S001 is "Schneider EcoStruxure" at C001 here but "Other DCIM" at C001 in the file; R001 is "Annual report 2025" at C001 here but "Press release" at C001 in the file/,
     )
     // A source without a link in the file is the same source when its title matches.
     const noLink = sampleFile()
@@ -374,6 +422,43 @@ describe('merge import integrity', () => {
     expect(r.counts.sources).toEqual({ inserted: 0, updated: 1, unchanged: 0 })
     const src = (await getState(db)).sources[0]
     expect([src.title, src.url, src.publisher]).toEqual(['Annual report 2025', 'https://alpha.example/ar', 'Alpha Group'])
+  })
+
+  it('keeps matching a source after the team corrects its link or its title', async () => {
+    await updateChild(db, 'sources', 'R001', { url: 'https://alpha.example/ar-2025.pdf' }, 'A')
+    let r = await importData(db, sampleFile(), 'merge', 'T')
+    expect(r.counts.sources).toEqual({ inserted: 0, updated: 0, unchanged: 1 })
+    let src = (await getState(db)).sources.find((x) => x.id === 'R001')!
+    expect([src.title, src.url]).toEqual(['Annual report 2025', 'https://alpha.example/ar-2025.pdf'])
+    await updateChild(db, 'sources', 'R001', { url: 'https://alpha.example/ar', title: 'Alpha annual report 2025' }, 'A')
+    r = await importData(db, sampleFile(), 'merge', 'T')
+    expect(r.counts.sources).toEqual({ inserted: 0, updated: 0, unchanged: 1 })
+    src = (await getState(db)).sources.find((x) => x.id === 'R001')!
+    expect([src.title, src.url]).toEqual(['Alpha annual report 2025', 'https://alpha.example/ar'])
+  })
+
+  it('refuses the whole file after the team renames a person, and says what differs', async () => {
+    await updateChild(db, 'people', 'P002', { name: 'Executive Too' }, 'A')
+    const v0 = await getVersion(db)
+    const file = sampleFile()
+    file.companies[1].segment = 'Changed in the same file'
+    await expect(importData(db, file, 'merge', 'T')).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringContaining('P002 is "Executive Too" at C002 here but "Executive Two" at C002 in the file'),
+    })
+    expect(await getVersion(db)).toBe(v0)
+    expect((await getState(db)).companies.find((x) => x.id === 'C002')!.segment).toBe('Hyperscale')
+  })
+
+  it('shows the fields that differ when both sides of a conflict read the same', async () => {
+    const link = 'https://alpha.example/ar-2025.pdf'
+    const src = await createChild(db, 'sources', { company_id: 'C001', url: link }, 'A')
+    expect(src.id).toBe('R002')
+    const file = sampleFile()
+    ;(file.sources as Record<string, unknown>[]).push({ id: 'R002', company_id: 'C001', title: link, url: '' })
+    await expect(importData(db, file, 'merge', 'T')).rejects.toThrow(
+      `R002 is "${link}" at C001 (title "none", link "${link}") here but "${link}" at C001 (title "${link}", link "none") in the file`,
+    )
   })
 
   it('lists at most ten conflicts and says how many more', async () => {

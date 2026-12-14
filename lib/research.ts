@@ -134,22 +134,29 @@ export function evidenceLabel(t: string | undefined): string {
   return t ?? 'see source'
 }
 
+// Keys compare names in any script (Latin, Greek, Cyrillic and others):
+// without accents, case or punctuation. Accents are the combining marks
+// U+0300 to U+036F; other marks, such as Indic vowel signs, are part of the
+// word and stay.
+function fold(s: string): string {
+  return s.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+}
+const NOT_WORD = /[^\p{L}\p{M}\p{N}]/gu
+const LEGAL_SUFFIX = /(?<![\p{L}\p{M}\p{N}])(sas|sa|sarl|ltd|limited|plc|gmbh|ab|inc|llc|bv|nv|se|kg|co|socimi|holdings?|group|groupe)(?![\p{L}\p{M}\p{N}])/gu
+
 // Names compared without accents, case, punctuation or legal suffixes.
 export function companyKey(name: string): string {
-  return name
-    .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
-    .toLowerCase()
-    .replace(/\b(sas|sa|sarl|ltd|limited|plc|gmbh|ab|inc|llc|bv|nv|se|kg|co|socimi|holdings?|group|groupe)\b/g, ' ')
-    .replace(/[^a-z0-9]/g, '')
+  return fold(name).replace(LEGAL_SUFFIX, ' ').replace(NOT_WORD, '')
 }
 
 export function plainKey(s: string): string {
-  return s
-    .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]/g, '')
+  return fold(s).replace(NOT_WORD, '')
+}
+
+// plainKey, or for text with no letter or digit at all the trimmed lower-case
+// text, so that such a name still matches itself and nothing else.
+export function matchKey(s: string): string {
+  return plainKey(s) || s.trim().toLowerCase()
 }
 
 export function hostKey(url: string | undefined): string {
@@ -167,20 +174,11 @@ export interface CompanyRef {
   website: string
 }
 
-// The name part of "the same developer": companyKey, or the plain key for a
-// name made only of legal words (such as "Group"), so it still matches itself.
-function nameKey(name: string): string {
-  return companyKey(name) || plainKey(name)
-}
-
-// One rule for "the same developer", shared by Add developer, research files
-// and Merge: the same name by companyKey, or a website on the same host. An
-// empty key never matches.
-export function sameCompany(a: { name: string; website?: string }, b: { name: string; website?: string }): boolean {
-  const ka = nameKey(a.name)
-  if (ka && ka === nameKey(b.name)) return true
-  const ha = hostKey(a.website)
-  return Boolean(ha && ha === hostKey(b.website))
+// The name part of "the same developer": companyKey, or for a name made only
+// of legal words (such as "Group") or of symbols, matchKey, so it still
+// matches itself.
+export function nameKey(name: string): string {
+  return companyKey(name) || matchKey(name)
 }
 
 export interface CompanyMatch {
@@ -188,8 +186,12 @@ export interface CompanyMatch {
   by: 'name' | 'website'
 }
 
-// Finds a known developer by the rule above. The first company added under a
-// key keeps it, so loading rows in id order makes the oldest company win.
+// One rule for "may be the same developer", shared by Add developer, drawer
+// edits and research files: the same name by nameKey, or a website on the same
+// host. An empty key never matches. The first company added under a key keeps
+// it, so loading rows in id order makes the oldest company win. Merge asks more
+// of an id (lib/repo.ts sameRecord): the same name, because group companies
+// can share a website host.
 export class CompanyMatcher {
   private byName = new Map<string, CompanyRef>()
   private byHost = new Map<string, CompanyRef>()
@@ -209,6 +211,10 @@ export class CompanyMatcher {
     const k = nameKey(name)
     const byName = k ? this.byName.get(k) : undefined
     if (byName) return { company: byName, by: 'name' }
+    return this.findWebsite(website)
+  }
+
+  findWebsite(website: string | undefined): CompanyMatch | undefined {
     const h = hostKey(website)
     const byHost = h ? this.byHost.get(h) : undefined
     return byHost ? { company: byHost, by: 'website' } : undefined

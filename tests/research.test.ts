@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Db } from '@/lib/db'
-import { getState, importData, importResearch } from '@/lib/repo'
-import { isResearchFile, normaliseBasis, roleGroup } from '@/lib/research'
+import { exportData, getState, importData, importResearch } from '@/lib/repo'
+import { companyKey, isResearchFile, matchKey, nameKey, normaliseBasis, plainKey, roleGroup } from '@/lib/research'
 import { freshDb, sampleFile } from './helpers'
 
 let db: Db
@@ -133,6 +133,59 @@ describe('research files', () => {
     await expect(importResearch(db, [bad], 'R')).rejects.toThrow(/Delta Hyperscale people: office: a phone number/)
     const s = await getState(db)
     expect(s.companies).toHaveLength(2)
+  })
+
+  it('matches a Greek developer and its people again on every import, and a dashboard file merges again', async () => {
+    const greek = {
+      company: 'Δέλτα Ενέργεια',
+      website: 'https://delta-energeia.example',
+      leadership: [
+        { name: 'Γιώργος Παπαδόπουλος', title: 'Διευθύνων Σύμβουλος' },
+        { name: 'Test Leader G', title: 'CFO' },
+      ],
+      completed: [{ project: 'Αθήνα 1', capacity: '10', basis: 'IT MW' }],
+      software: [{ tool: 'Λογισμικό DCIM' }],
+      sources: [{ title: 'Ετήσια έκθεση', publisher: 'Δέλτα' }],
+    }
+    const first = await importResearch(db, [greek], 'R')
+    expect(first.companies.created).toEqual(['C003'])
+    expect(first.added).toEqual({ people: 2, projects: 1, software: 1, sources: 1 })
+    expect(first.skipped_unnamed).toBe(0)
+    const again = await importResearch(db, [{ ...greek, company: 'ΔΕΛΤΑ ΕΝΕΡΓΕΙΑ', website: '', leadership: [{ name: 'ΓΙΩΡΓΟΣ ΠΑΠΑΔΟΠΟΥΛΟΣ' }] }], 'R')
+    expect(again.companies).toEqual({ created: [], matched: ['C003'] })
+    expect(again.added).toEqual({ people: 0, projects: 0, software: 0, sources: 0 })
+    expect(again.skipped_duplicates).toBe(4)
+    let s = await getState(db)
+    expect(s.companies).toHaveLength(3)
+    expect(s.people.filter((p) => p.company_id === 'C003')).toHaveLength(2)
+
+    // Merging an unchanged dashboard file with the Greek rows twice is accepted.
+    const file = JSON.parse(JSON.stringify(await exportData(db)))
+    for (let i = 0; i < 2; i++) {
+      const r = await importData(db, file, 'merge', 'T')
+      expect(r.counts.companies).toEqual({ inserted: 0, updated: 0, unchanged: 3 })
+      expect(r.counts.people).toEqual({ inserted: 0, updated: 0, unchanged: 4 })
+    }
+    s = await getState(db)
+    expect(s.companies).toHaveLength(3)
+  })
+
+  it('builds keys in any script, without case, accents, punctuation or legal suffixes', () => {
+    expect(companyKey('Δέλτα Ενέργεια')).toBe('δελταενεργεια')
+    expect(companyKey('ΔΕΛΤΑ ΕΝΕΡΓΕΙΑ Group')).toBe('δελταενεργεια')
+    expect(plainKey('Йорданов, Иван')).toBe(plainKey('ЙОРДАНОВ ИВАН'))
+    expect(plainKey('Иван')).toBe('иван')
+    // Letters outside a to z are part of the name, not a word break.
+    expect(companyKey('Ørsted')).toBe('ørsted')
+    expect(companyKey('Ørsted')).not.toBe(companyKey('Rsted'))
+    expect(companyKey('Søco')).toBe('søco')
+    expect(companyKey('DATA4 Group SAS')).toBe('data4')
+    // Vowel signs in Indic scripts are not accents and stay.
+    expect(plainKey('कमला')).not.toBe(plainKey('कमल'))
+    // A name of legal words or symbols only still has a key of its own.
+    expect(nameKey('Group')).toBe('group')
+    expect(matchKey('  ***  ')).toBe('***')
+    expect(nameKey('***')).not.toBe(nameKey('+++'))
   })
 
   it('normalises power bases and role groups', () => {

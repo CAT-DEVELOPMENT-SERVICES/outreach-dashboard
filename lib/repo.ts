@@ -8,13 +8,13 @@ import { guardRecord } from './guard'
 import {
   CompanyMatcher,
   ResearchFile,
-  companyKey,
   evidenceLabel,
   hostKey,
+  matchKey,
+  nameKey,
   normaliseBasis,
   plainKey,
   roleGroup,
-  sameCompany,
   type CompanyMatch,
   type CompanyRef,
 } from './research'
@@ -323,16 +323,22 @@ export async function updateCompany(db: Db, id: string, input: unknown, actor: s
   const patch = parse(CompanyPatch, input) as Row
   guard('companies', patch)
   return db.tx(async (tx) => {
-    if (typeof patch.name === 'string') await lockTables(tx, ['companies'])
+    if (typeof patch.name === 'string' || typeof patch.website === 'string') await lockTables(tx, ['companies'])
     const rows = await tx.query<Company>('select * from companies where id = $1 for update', [id])
     const before = rows[0]
     if (!before) throw new HttpError(404, `No company ${id}`)
     const changed = changedFields(before as unknown as Row, patch)
     if (!changed.length) return requireCompany(tx, id)
-    // A rename may not take the name of another developer on the board.
-    if (changed.includes('name') && companyKey(String(patch.name)) !== companyKey(before.name)) {
-      const hit = (await companyMatcher(tx, id)).find(String(patch.name))
-      if (hit) throw new HttpError(409, duplicateMessage(String(patch.name), undefined, hit))
+    // The rule of Add developer: a rename may not take the name of another
+    // developer on the board, nor a new website the host of another developer.
+    const newName = changed.includes('name') && nameKey(String(patch.name)) !== nameKey(before.name)
+    const newHost = changed.includes('website') && hostKey(String(patch.website)) !== hostKey(before.website)
+    if (newName || newHost) {
+      const others = await companyMatcher(tx, id)
+      const byName = newName ? others.find(String(patch.name)) : undefined
+      if (byName) throw new HttpError(409, duplicateMessage(String(patch.name), undefined, byName))
+      const byWebsite = newHost ? others.findWebsite(String(patch.website)) : undefined
+      if (byWebsite) throw new HttpError(409, duplicateMessage(String(patch.name ?? before.name), String(patch.website), byWebsite))
     }
     await tx.query(
       `update companies set ${setClause(changed, 2)}, updated_at = now(), updated_by = $${changed.length + 2} where id = $1`,
@@ -675,22 +681,26 @@ const MERGE_FILL_ONLY: Record<IdTable, readonly string[]> = {
   sources: ['title', 'url'],
 }
 
-const keyOf = (v: unknown) => plainKey(String(v ?? ''))
+const keyOf = (v: unknown) => matchKey(String(v ?? ''))
 const text = (v: unknown) => (typeof v === 'string' ? v : '')
 
 // Is the row stored under this id the same thing as the file's row with that
-// id? Companies by name or website host (as Add developer and research files);
-// child rows by company and name, tool, link or, without a link, title.
+// id? An id is a claim the name must confirm. Companies: the same name by
+// nameKey; a shared website host is not enough, because group companies can
+// share one. Child rows: the same company and the same name or tool; sources:
+// the same company and either the same link or the same title.
 function sameRecord(table: IdTable, stored: Row, file: Row): boolean {
-  if (table === 'companies') {
-    return sameCompany({ name: text(stored.name), website: text(stored.website) }, { name: text(file.name), website: text(file.website) })
-  }
+  if (table === 'companies') return nameKey(text(stored.name)) === nameKey(text(file.name))
   if (stored.company_id !== file.company_id) return false
   if (table === 'sources') {
     const a = text(stored.url).trim()
     const b = text(file.url).trim()
-    if (a && b) return a === b
-    return keyOf(stored.title) === keyOf(file.title)
+    if (a && a === b) return true
+    const ta = keyOf(stored.title)
+    const tb = keyOf(file.title)
+    if (ta || tb) return ta === tb
+    // No title on either side: two different links are two sources.
+    return !a || !b
   }
   const field = CHILD_SCHEMAS[table].nameField
   return keyOf(stored[field]) === keyOf(file[field])
@@ -700,6 +710,27 @@ function describeRecord(table: IdTable, r: Row): string {
   const raw = table === 'software' ? r.tool : table === 'sources' ? r.title || r.url : r.name
   const name = `"${text(raw).trim() || 'no name'}"`
   return table === 'companies' ? name : `${name} at ${text(r.company_id)}`
+}
+
+// What tells the two rows apart, for a conflict whose short descriptions read
+// the same: the identifying fields that differ.
+const IDENTITY: Record<IdTable, [string, string][]> = {
+  companies: [['name', 'name'], ['website', 'website']],
+  people: [['name', 'name'], ['company_id', 'company']],
+  projects: [['name', 'name'], ['company_id', 'company']],
+  software: [['tool', 'tool'], ['company_id', 'company']],
+  sources: [['title', 'title'], ['url', 'link'], ['company_id', 'company']],
+}
+function conflictLine(table: IdTable, here: Row, file: Row): string {
+  let a = describeRecord(table, here)
+  let b = describeRecord(table, file)
+  if (a === b) {
+    const differ = IDENTITY[table].filter(([f]) => text(here[f]).trim() !== text(file[f]).trim())
+    const show = (r: Row) => differ.map(([f, l]) => `${l} "${text(r[f]).trim() || 'none'}"`).join(', ')
+    a = `${a} (${show(here)})`
+    b = `${b} (${show(file)})`
+  }
+  return `${String(file.id)} is ${a} here but ${b} in the file`
 }
 
 // The values Merge writes on a row already here: only fields the file gives a
@@ -732,9 +763,7 @@ function mergeConflicts(table: IdTable, rows: Row[], stored: Map<string, Row>): 
   const out: string[] = []
   for (const r of rows) {
     const here = stored.get(String(r.id))
-    if (here && !sameRecord(table, here, r)) {
-      out.push(`${String(r.id)} is ${describeRecord(table, here)} here but ${describeRecord(table, r)} in the file`)
-    }
+    if (here && !sameRecord(table, here, r)) out.push(conflictLine(table, here, r))
   }
   return out
 }
