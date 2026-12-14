@@ -5,6 +5,7 @@
 import { z } from 'zod'
 import type { Db, Row } from './db'
 import { guardRecord } from './guard'
+import { ResearchFile, companyKey, evidenceLabel, hostKey, normaliseBasis, plainKey, roleGroup } from './research'
 import { DEFAULT_STAGE, stageFromAny, stageLabel } from './stages'
 import type { Activity, Company, DashboardState, Interaction, Person, Project, Software, Source } from './types'
 import {
@@ -759,5 +760,197 @@ export async function exportData(db: Db) {
       }),
       activity,
     }
+  })
+}
+
+// ---------------------------------------------------------------- research files
+
+export interface ResearchImportResult {
+  companies: { created: string[]; matched: string[] }
+  added: { people: number; projects: number; software: number; sources: number }
+  skipped_duplicates: number
+}
+
+// Adds companies from a research file (docs/research.md). A company already on
+// the dashboard (same name or same website) keeps its id, stage and every team
+// field; only people, projects, tools and sources it does not have are added.
+// A new company gets the next free id and starts in Need to contact.
+export async function importResearch(db: Db, input: unknown, actor: string): Promise<ResearchImportResult> {
+  const r = ResearchFile.safeParse(input)
+  if (!r.success) throw new HttpError(400, `Not a valid research file: ${formatZodError(r.error)}`)
+  const list = r.data
+
+  const problems: string[] = []
+  list.forEach((c, i) => {
+    const where = `${c.company || `entry ${i + 1}`}`
+    const flat: Record<string, unknown> = { ...c, leadership: undefined, completed: undefined, pipeline: undefined, software: undefined, sources: undefined }
+    for (const issue of guardRecord('companies', flat)) problems.push(`${where}: ${issue}`)
+    for (const [name, rows] of [
+      ['people', c.leadership],
+      ['projects', [...c.completed, ...c.pipeline]],
+      ['software', c.software],
+      ['sources', c.sources],
+    ] as const) {
+      for (const row of rows) for (const issue of guardRecord(name, row as Record<string, unknown>)) problems.push(`${where} ${name}: ${issue}`)
+    }
+  })
+  if (problems.length) {
+    const more = problems.length > 15 ? ` (and ${problems.length - 15} more)` : ''
+    throw new HttpError(400, `Import refused: ${problems.slice(0, 15).join('; ')}${more}`)
+  }
+
+  const today = new Date().toISOString().slice(0, 10)
+  return db.tx(async (tx) => {
+    const result: ResearchImportResult = {
+      companies: { created: [], matched: [] },
+      added: { people: 0, projects: 0, software: 0, sources: 0 },
+      skipped_duplicates: 0,
+    }
+    const existing = await tx.query<{ id: string; name: string; website: string }>('select id, name, website from companies')
+    const byName = new Map(existing.map((c) => [companyKey(c.name), c.id]))
+    const byHost = new Map(existing.filter((c) => hostKey(c.website)).map((c) => [hostKey(c.website), c.id]))
+
+    for (const c of list) {
+      let id = byName.get(companyKey(c.company)) ?? (hostKey(c.website) ? byHost.get(hostKey(c.website)) : undefined)
+      const isNew = !id
+      if (id) {
+        result.companies.matched.push(id)
+      } else {
+        id = await nextId(tx, 'companies')
+        const seen = c.leadership.find((l) => /^\d{4}-\d{2}-\d{2}$/.test(l.seen ?? ''))?.seen ?? today
+        await tx.query(
+          `insert into companies (id, name, segment, markets, hq_city, hq_country, legal_entity, ownership, european_offices,
+             website, fit_notes, research_gaps, researched_on, updated_by)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+          [
+            id,
+            c.company,
+            c.segment ?? '',
+            c.markets ?? '',
+            c.hq_city ?? '',
+            c.hq_country ?? '',
+            c.legal_or_parent ?? '',
+            c.ownership ?? '',
+            c.european_offices ?? '',
+            /^https?:\/\//i.test(c.website ?? '') ? c.website : '',
+            c.fit_notes ?? '',
+            c.gaps ?? '',
+            seen,
+            actor,
+          ],
+        )
+        byName.set(companyKey(c.company), id)
+        if (hostKey(c.website)) byHost.set(hostKey(c.website), id)
+        result.companies.created.push(id)
+      }
+
+      const have = {
+        people: new Set((await tx.query<{ name: string }>('select name from people where company_id = $1', [id])).map((x) => plainKey(x.name))),
+        projects: new Set((await tx.query<{ name: string }>('select name from projects where company_id = $1', [id])).map((x) => plainKey(x.name))),
+        software: new Set((await tx.query<{ tool: string }>('select tool from software where company_id = $1', [id])).map((x) => plainKey(x.tool))),
+        sources: new Set((await tx.query<{ url: string }>('select url from sources where company_id = $1', [id])).map((x) => x.url.trim())),
+      }
+      let added = 0
+
+      for (const l of c.leadership) {
+        const k = plainKey(l.name)
+        if (!k || have.people.has(k)) {
+          result.skipped_duplicates++
+          continue
+        }
+        const pid = await nextId(tx, 'people')
+        await tx.query(
+          `insert into people (id, company_id, name, title, office, role_group, evidence, source_url, seen, updated_by)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+          [pid, id, l.name, l.title ?? '', l.office ?? '', roleGroup(l.title), evidenceLabel(l.source_type), l.source_url ?? '', l.seen ?? '', actor],
+        )
+        have.people.add(k)
+        result.added.people++
+        added++
+      }
+
+      const projects = [
+        ...c.completed.map((p) => ({ ...p, type: 'Completed', status: 'operating', expected: undefined as string | undefined })),
+        ...c.pipeline.map((p) => ({ ...p, type: 'Pipeline' })),
+      ]
+      for (const p of projects) {
+        const k = plainKey(p.project)
+        if (!k || have.projects.has(k)) {
+          result.skipped_duplicates++
+          continue
+        }
+        const jid = await nextId(tx, 'projects')
+        const basis = normaliseBasis(p.basis)
+        const asStated = p.basis && p.basis.trim() !== basis ? p.basis.trim() : ''
+        const status = 'status' in p && p.status ? p.status : p.type === 'Completed' ? 'operating' : ''
+        const year = p.type === 'Completed' ? (p.year ?? '') : ((p as { expected?: string }).expected ?? p.year ?? '')
+        await tx.query(
+          `insert into projects (id, company_id, type, name, city, country, capacity, power_basis, basis_as_stated, status, year, evidence, source_url, updated_by)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+          [
+            jid,
+            id,
+            p.type,
+            p.project,
+            p.city ?? '',
+            p.country ?? '',
+            p.capacity || 'not public',
+            basis,
+            asStated,
+            status,
+            year || 'not public',
+            p.evidence || evidenceLabel(p.source_type),
+            p.source_url ?? '',
+            actor,
+          ],
+        )
+        have.projects.add(k)
+        result.added.projects++
+        added++
+      }
+
+      for (const t of c.software) {
+        const k = plainKey(t.tool)
+        if (!k || have.software.has(k)) {
+          result.skipped_duplicates++
+          continue
+        }
+        const sid = await nextId(tx, 'software')
+        await tx.query(
+          `insert into software (id, company_id, tool, category, evidence, source_url, updated_by) values ($1, $2, $3, $4, $5, $6, $7)`,
+          [sid, id, t.tool, t.category ?? '', t.evidence ?? '', t.source_url ?? '', actor],
+        )
+        have.software.add(k)
+        result.added.software++
+        added++
+      }
+
+      for (const src of c.sources) {
+        const url = (src.url ?? '').trim()
+        if ((!url && !src.title) || (url && have.sources.has(url))) {
+          result.skipped_duplicates++
+          continue
+        }
+        const rid = await nextId(tx, 'sources')
+        await tx.query(
+          `insert into sources (id, company_id, title, publisher, date, type, url, updated_by) values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [rid, id, src.title ?? '', src.publisher ?? '', src.date ?? '', src.type ?? '', url, actor],
+        )
+        if (url) have.sources.add(url)
+        result.added.sources++
+        added++
+      }
+
+      const created = isNew
+      await logActivity(tx, {
+        actor,
+        action: created ? 'create' : 'update',
+        entity: 'company',
+        entityId: id,
+        companyId: id,
+        summary: created ? `added ${c.company} from a research file (${added} research rows)` : `added ${added} research rows from a research file`,
+      })
+    }
+    return result
   })
 }
