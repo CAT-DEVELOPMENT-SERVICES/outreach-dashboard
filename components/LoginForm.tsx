@@ -2,8 +2,18 @@
 
 import { useEffect, useState } from 'react'
 
-// The last email used on this browser, so returning teammates only type the password.
-const EMAIL_KEY = 'outreach.email'
+// Earlier versions kept the last email in this key. The app no longer stores the
+// address anywhere; the browser's own autofill offers it instead. The key is
+// removed wherever it is left.
+export const OLD_EMAIL_KEY = 'outreach.email'
+
+export function forgetStoredEmail(): void {
+  try {
+    window.localStorage.removeItem(OLD_EMAIL_KEY)
+  } catch {
+    // Storage can be unavailable (private modes); nothing is kept then either.
+  }
+}
 
 export default function LoginForm({ next, domains }: { next: string; domains: string[] }) {
   const [email, setEmail] = useState('')
@@ -12,7 +22,7 @@ export default function LoginForm({ next, domains }: { next: string; domains: st
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
-    setEmail(window.localStorage.getItem(EMAIL_KEY) ?? '')
+    forgetStoredEmail()
   }, [])
 
   async function submit(e: React.FormEvent) {
@@ -26,8 +36,8 @@ export default function LoginForm({ next, domains }: { next: string; domains: st
         body: JSON.stringify({ email, password, next }),
       })
       const data = (await res.json().catch(() => ({}))) as { error?: string; next?: string }
+      if (res.status === 429) throw new Error(data.error ?? 'Too many attempts. Try again later.')
       if (!res.ok) throw new Error(data.error ?? 'Sign-in failed.')
-      window.localStorage.setItem(EMAIL_KEY, email.trim())
       window.location.href = data.next ?? '/'
     } catch (err) {
       setError((err as Error).message)
@@ -54,6 +64,7 @@ export default function LoginForm({ next, domains }: { next: string; domains: st
         <label htmlFor="email">Work email</label>
         <input
           id="email"
+          name="email"
           className="input"
           type="email"
           inputMode="email"
@@ -71,6 +82,7 @@ export default function LoginForm({ next, domains }: { next: string; domains: st
         <label htmlFor="password">Team password</label>
         <input
           id="password"
+          name="password"
           className="input"
           type="password"
           autoComplete="current-password"

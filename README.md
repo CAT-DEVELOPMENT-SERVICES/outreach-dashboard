@@ -16,7 +16,7 @@ Everyone sees each other's changes within about four seconds. Every change recor
 - **Deleting a person erases them from the history too**: earlier entries about them keep only their id ("edited a person (P012): title"), an edit of a person records which fields changed but not the values, and a Replace import does the same to every person entry written before it (`docs/decisions/2026-12-14-person-history-retention.md`). Backups downloaded earlier still hold the name.
 - Every capacity keeps its power basis (IT MW, facility MW, MVA, MW basis not stated, several bases, not public). Blank values show as "not public", never as empty space.
 - The dashboard only **logs** contacts. It never sends email. Outreach to organisations for data still goes through the outreach agent in `CAT-DEVELOPMENT-SERVICES/outreach`.
-- The research data (named people) is loaded through the app from a file kept in the company's Drive. It is never committed to this repository; `.gitignore` blocks `seed/`, `*.seed.json` and `outreach-export-*.json`.
+- The research data (named people) is loaded through the app from a file kept in the company's Drive. It is never committed to this repository. If a seed, research, backup or combined file must sit in a checkout while you work, put it in `private/`, the only place for it: `.gitignore` blocks `private/`, `research/`, `seed/`, `seed.json`, `*.seed.json`, `*.research.json`, `outreach-export-*.json` and every JSON file at the root except `package.json`, `package-lock.json`, `tsconfig.json` and `vercel.json`.
 
 ## Deploy to Vercel
 
@@ -31,7 +31,7 @@ What each part needs, once:
 
 Nothing else is needed. `SESSION_SECRET` is optional: without it the server creates a random signing key once and keeps it in the database, so no secret is ever copied by hand. `ALLOWED_EMAIL_DOMAINS` (default `catdev.org`, comma-separated) sets which work emails may sign in.
 
-Check a deployment at `/api/health`: it answers `{"ok":true,"password":"set","database":"ok"}` when everything is configured, and says which part is missing otherwise, never its value.
+Check a deployment at `/api/health`: it answers `{"ok":true,"password":"set","database":"ok"}` when everything is configured, and says which part is missing otherwise, never its value (`"password":"missing"` also covers a password shorter than 12 characters). It needs no sign-in, so it checks the database at most once a minute per server instance (every 10 seconds after a failure) and reuses that answer in between.
 
 Then **load the starting file**: sign in, Import / export, choose the starting file from the restricted Drive folder, keep Merge research, import. The file names people, so it never goes into this repository.
 
@@ -47,15 +47,17 @@ Then **load the starting file**: sign in, Import / export, choose the starting f
 
 ### Running costs and limits to know
 
-- The browser checks for changes every four seconds while the tab is visible and stops when it is hidden. With Neon's scale-to-zero, an open dashboard keeps the database awake; close idle tabs.
+- The browser checks for changes every four seconds while the tab is visible and stops when it is hidden. With Neon's scale-to-zero, an open dashboard keeps the database awake; close idle tabs. An uptime monitor on `/api/health` does the same, as it touches the database up to once a minute; use it only for occasional checks.
 - Vercel limits a request body to 4.5 MB, so an import file must stay under 4 MB (the seed is about 0.35 MB).
 
 ## Security model (read this before sharing the link)
 
-- Sign-in takes a work email on an allowed domain (default `catdev.org`, exact match, so lookalike domains are refused) and the shared team password. **The email check proves nothing on its own**: anyone can type an address ending in @catdev.org, and no message is sent to it. The team password is what keeps outsiders out. Only a display name taken from the email is kept; the address itself is not stored.
+- Sign-in takes a work email on an allowed domain (default `catdev.org`, exact match, so lookalike domains are refused) and the shared team password. **The email check proves nothing on its own**: anyone can type an address ending in @catdev.org, and no message is sent to it. The team password is what keeps outsiders out. Only a display name taken from the email is kept; the address itself is not stored anywhere by the app, neither on the server nor in the browser (the browser's own autofill may offer it, as for any login form).
 - Sessions are signed, HttpOnly cookies valid for 30 days. Changing the password, the signing key or the allowed domains signs everyone out.
 - Attribution is therefore self-declared: anyone with the password can sign in under any @catdev.org name. For real per-person sign-in, add Google sign-in limited to the catdev.org Workspace (needs an OAuth client created in Google Cloud by an administrator).
-- Wrong passwords are slowed down, but there is no lockout. Use a long passphrase.
+- Password guessing is limited, in fixed 15-minute windows. After 10 failed sign-ins from one client, or 100 from all clients together, in the same window, every further attempt (from that client, or from anyone) is refused with "Too many attempts. Try again in N minutes." (HTTP 429 with `Retry-After`) until the window ends, before the password is even compared, so the right password is refused too. Each attempt counts as a failure until its password proves right, so parallel guesses cannot slip past. A successful sign-in clears its own client's count, not the total. A client at its own limit adds nothing to the total, so locking the whole team out takes failures from at least 10 addresses; that is the price of a firm overall cap. Each wrong password also waits about a second before the answer.
+- A client is its address as the platform reports it: `x-vercel-forwarded-for`, then `x-real-ip`, then the first `x-forwarded-for` value. Vercel sets these headers itself (vercel.com/docs/headers/request-headers); outside Vercel a client can choose them, so there only the total limit holds. The database keeps only an HMAC of the address, keyed with the session signing key, and deletes counts older than a day. The counts record no activity row (`docs/decisions/2026-12-14-sign-in-hardening.md`). Use a long passphrase all the same.
+- After sign-in the browser goes only to a page of this site: any `next` value that would lead elsewhere (another host, a backslash, a tab or line break, a path that resolves to `//`), the login page or an API route becomes `/`.
 - Writes are accepted only from the site itself (Origin check), pages cannot be framed, and search engines are told not to index anything.
 
 ## Local development
@@ -68,7 +70,7 @@ npm install
 npm run dev
 ```
 
-Without `DATABASE_URL` the app uses an embedded Postgres (PGlite) stored in `.data/` and accepts the password `outreach-dev` (with any @catdev.org email) unless `TEAM_PASSWORD` is set. The embedded database is refused on Vercel and in production builds.
+`npm run dev` listens on 127.0.0.1 only, so other machines on the network cannot reach it. Without `DATABASE_URL` and `POSTGRES_URL` the app uses an embedded Postgres (PGlite) stored in `.data/`; only then does it accept the password `outreach-dev` (with any @catdev.org email) unless `TEAM_PASSWORD` is set, and sign sessions with a fixed development key. With either database URL set, also under `npm run dev` (for example after `vercel env pull`), the production rules apply: `TEAM_PASSWORD` of at least 12 characters is required, and sessions are signed with `SESSION_SECRET` or the key kept in that database. The embedded database is refused on Vercel and in production builds.
 
 Tests:
 
@@ -86,7 +88,7 @@ TEST_DATABASE_URL=postgres://user@localhost:5432/postgres npm test
 SEED_FILE=/path/to/outreach-seed.json npm run check:seed
 ```
 
-(checks a seed or backup file without committing it; to add research files on top and write one combined starting file, add `RESEARCH_FILES=a.json,b.json SEED_OUT=/path/to/combined.json`, keeping every path outside the repository)
+(checks a seed or backup file without committing it; to add research files on top and write one combined starting file, add `RESEARCH_FILES=private/a.json,private/b.json SEED_OUT=private/combined.json`, keeping every path in `private/` or outside the repository)
 
 ```bash
 npm run test:e2e
@@ -103,6 +105,7 @@ npm run test:e2e
 | `lib/guard.ts` | Refuses personal email addresses, phone numbers and profile links |
 | `lib/validate.ts` | Input rules for every write |
 | `lib/auth.ts`, `proxy.ts` | Shared-password sign-in and the guard in front of every route |
+| `lib/health.ts` | The public health check, with its database result cached per instance |
 | `lib/client.ts` | Browser data hook: one cache, version polling, optimistic edits |
 | `lib/stages.ts` | Stages, channels, project types, power bases, role groups |
 | `components/` | Board, Graph, List, Activity, company drawer, import page |

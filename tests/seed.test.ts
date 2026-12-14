@@ -7,7 +7,8 @@ import { freshDb } from './helpers'
 //   SEED_FILE=/path/to/file.json npm run check:seed
 // Optionally adds research files (comma-separated) on top and writes one combined
 // dashboard file, so a new deployment needs a single import:
-//   SEED_FILE=seed.json RESEARCH_FILES=a.json,b.json SEED_OUT=combined.json npm run check:seed
+//   SEED_FILE=private/seed.json RESEARCH_FILES=private/a.json,private/b.json SEED_OUT=private/combined.json npm run check:seed
+// Files that name people may sit in a checkout only in private/ (ignored by git).
 const file = process.env.SEED_FILE
 const research = (process.env.RESEARCH_FILES ?? '').split(',').map((s) => s.trim()).filter(Boolean)
 const out = process.env.SEED_OUT

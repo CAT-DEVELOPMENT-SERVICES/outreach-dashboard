@@ -313,6 +313,92 @@ export async function sessionKey(db: Db): Promise<string> {
   })
 }
 
+// Sign-in throttle. Failed sign-ins are counted per client and in total, in
+// fixed 15-minute windows; past 10 from one client or 100 in total, sign-in is
+// refused until the window ends. Like the session key, these counters are
+// server configuration, not outreach data, so they record no activity row (the
+// second exception to the rule that every write records one). A client is only
+// the HMAC of its address (clientKey in lib/auth.ts), never the address. Every
+// write also deletes counts older than a day.
+//
+// An attempt counts as a failure before its password is compared, inside one
+// transaction that holds the counter rows, so parallel attempts cannot slip
+// past a limit; a correct password then takes its count back (loginSucceeded).
+// A client already at its limit adds nothing to the total, so one client alone
+// cannot lock everyone out.
+export const LOGIN_WINDOW_MS = 15 * 60 * 1000
+export const LOGIN_CLIENT_LIMIT = 10
+export const LOGIN_TOTAL_LIMIT = 100
+const LOGIN_KEEP_MS = 24 * 60 * 60 * 1000
+const TOTAL_BUCKET = 'total'
+const clientBucket = (client: string) => `client:${client}`
+
+export interface LoginAttempt {
+  allowed: boolean
+  // Seconds until the window ends, when refused.
+  retryAfter: number
+  // Start of the window the attempt was counted in (ISO).
+  windowStart: string
+}
+
+export async function beginLoginAttempt(db: Db, client: string, now: Date = new Date()): Promise<LoginAttempt> {
+  const start = Math.floor(now.getTime() / LOGIN_WINDOW_MS) * LOGIN_WINDOW_MS
+  const windowStart = new Date(start).toISOString()
+  const retryAfter = Math.max(1, Math.ceil((start + LOGIN_WINDOW_MS - now.getTime()) / 1000))
+  const count = (tx: Db, bucket: string, limit: number) =>
+    tx.query(
+      `insert into login_failures(bucket, window_start, failures) values ($1, $2::timestamptz, 1)
+       on conflict (bucket, window_start) do update set failures = login_failures.failures + 1
+       where login_failures.failures < $3
+       returning failures`,
+      [bucket, windowStart, limit],
+    )
+  return db.tx(async (tx) => {
+    // Rows another attempt is deleting are skipped, so attempts never wait
+    // for each other here.
+    await tx.query(
+      `delete from login_failures where (bucket, window_start) in (
+         select bucket, window_start from login_failures where window_start < $1::timestamptz for update skip locked)`,
+      [new Date(now.getTime() - LOGIN_KEEP_MS).toISOString()],
+    )
+    if ((await count(tx, clientBucket(client), LOGIN_CLIENT_LIMIT)).length === 0) return { allowed: false, retryAfter, windowStart }
+    if ((await count(tx, TOTAL_BUCKET, LOGIN_TOTAL_LIMIT)).length === 0) {
+      await tx.query(
+        `update login_failures set failures = failures - 1 where bucket = $1 and window_start = $2::timestamptz`,
+        [clientBucket(client), windowStart],
+      )
+      return { allowed: false, retryAfter, windowStart }
+    }
+    return { allowed: true, retryAfter: 0, windowStart }
+  })
+}
+
+// A correct password: the attempt takes its own count back from the total,
+// which is otherwise kept, and the client's count for the window is cleared.
+export async function loginSucceeded(db: Db, client: string, attempt: LoginAttempt): Promise<void> {
+  await db.tx(async (tx) => {
+    await tx.query(`delete from login_failures where bucket = $1 and window_start = $2::timestamptz`, [
+      clientBucket(client),
+      attempt.windowStart,
+    ])
+    await tx.query(
+      `update login_failures set failures = greatest(failures - 1, 0) where bucket = $1 and window_start = $2::timestamptz`,
+      [TOTAL_BUCKET, attempt.windowStart],
+    )
+  })
+}
+
+// The failure counts of the current window, for tests and diagnostics.
+export async function loginFailures(db: Db, client: string, now: Date = new Date()): Promise<{ client: number; total: number }> {
+  const windowStart = new Date(Math.floor(now.getTime() / LOGIN_WINDOW_MS) * LOGIN_WINDOW_MS).toISOString()
+  const rows = await db.query<{ bucket: string; failures: number }>(
+    `select bucket, failures from login_failures where window_start = $1::timestamptz and bucket in ($2, $3)`,
+    [windowStart, clientBucket(client), TOTAL_BUCKET],
+  )
+  const of = (b: string) => Number(rows.find((r) => r.bucket === b)?.failures ?? 0)
+  return { client: of(clientBucket(client)), total: of(TOTAL_BUCKET) }
+}
+
 export async function getVersion(db: Db): Promise<number> {
   const rows = await db.query<{ v: number }>(
     `select coalesce((select value::bigint from meta where key = $1), (select max(id) from activity), 0)::int as v`,

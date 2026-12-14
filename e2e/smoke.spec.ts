@@ -34,6 +34,40 @@ test('wrong password is refused', async ({ page }) => {
   await expect(page).toHaveURL(/\/login/)
 })
 
+test('after 10 wrong passwords sign-in waits for the window to end', async ({ browser }) => {
+  // A client address of its own, so the rest of the suite can still sign in.
+  const client = { 'x-real-ip': '198.51.100.23' }
+  const context = await browser.newContext({ extraHTTPHeaders: client })
+  const wrong = await Promise.all(
+    Array.from({ length: 10 }, () =>
+      context.request.post('/api/login', { headers: client, data: { email: 'someone@catdev.org', password: 'not the password' } }),
+    ),
+  )
+  expect(wrong.map((r) => r.status())).toEqual(Array(10).fill(401))
+  const page = await context.newPage()
+  await page.goto('/login')
+  await page.getByLabel('Work email').fill('someone@catdev.org')
+  await page.getByLabel('Team password').fill(PASSWORD)
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page.getByRole('alert').filter({ hasText: 'Too many attempts' })).toHaveText(
+    /^Too many attempts\. Try again in \d+ minutes?\.$/,
+  )
+  await expect(page).toHaveURL(/\/login/)
+  await context.close()
+})
+
+test('the work email is not kept in the browser', async ({ page }) => {
+  // Earlier versions kept it under this key; the login page removes it.
+  await page.goto('/login')
+  await page.evaluate(() => localStorage.setItem('outreach.email', 'old.user@catdev.org'))
+  await page.reload()
+  await expect(page.getByLabel('Work email')).toHaveValue('')
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('outreach.email'))).toBeNull()
+  await signIn(page, 'e2e.storage@catdev.org')
+  const kept = await page.evaluate(() => Object.keys(localStorage).filter((k) => (localStorage.getItem(k) ?? '').includes('@')))
+  expect(kept).toEqual([])
+})
+
 test('outreach journey', async ({ page, browser }) => {
   await signIn(page, 'e2e.tester@catdev.org')
   await expect(page.getByTitle('Signed in as')).toHaveText('E2e Tester')

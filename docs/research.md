@@ -15,7 +15,7 @@ For one or many developers with full research, produce a research file in the fo
 - sets each person's role group from the title and maps each power basis to the six values the dashboard uses, keeping the original wording in "basis as stated";
 - refuses the whole file if any personal email address, phone number or personal profile link is in it.
 
-Any Claude session (or a person) can produce the file by following the brief below. Ask, for example: "Research these developers for the outreach dashboard following docs/research.md in CAT-DEVELOPMENT-SERVICES/outreach-dashboard: <names>. Write the JSON file to <path>." Keep the file in the restricted Drive folder, never in a repository.
+Any Claude session (or a person) can produce the file by following the brief below. Ask, for example: "Research these developers for the outreach dashboard following docs/research.md in CAT-DEVELOPMENT-SERVICES/outreach-dashboard: <names>. Write the JSON file to <path>." Keep the file in the restricted Drive folder, never in a repository. If it must sit in a checkout of this repository while you work, put it in `private/`, the only place git ignores for such files (`.gitignore` also blocks `research/`, `*.research.json` and every JSON file at the root, as a safety net); name `private/<file>.json` as the path.
 
 The initial load of 14 Dec 2026 (the developers in Cat Development's market model) was produced the same way: every operator and planning applicant in the model's ten markets was screened, the new developers were researched with this brief, and a skeptic checked a sample of each batch.
 

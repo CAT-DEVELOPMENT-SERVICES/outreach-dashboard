@@ -3,14 +3,16 @@ import {
   SESSION_COOKIE,
   allowedDomains,
   allowedEmail,
+  clientKey,
   displayName,
   passwordMatches,
   safeNext,
   sessionCookieOptions,
   signSession,
 } from '@/lib/auth'
+import { getDb } from '@/lib/db'
 import { errorResponse, readJson } from '@/lib/http'
-import { HttpError } from '@/lib/repo'
+import { HttpError, beginLoginAttempt, loginSucceeded } from '@/lib/repo'
 import { LoginBody, formatZodError } from '@/lib/validate'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -25,14 +27,26 @@ export async function POST(req: Request) {
       const domains = allowedDomains().map((d) => `@${d}`).join(' or ')
       throw new HttpError(403, `Use your ${domains} work email address.`)
     }
+    // Counted before the password is compared; refused past the limits.
+    const db = await getDb()
+    const client = await clientKey(req.headers)
+    const attempt = await beginLoginAttempt(db, client)
+    if (!attempt.allowed) {
+      const minutes = Math.ceil(attempt.retryAfter / 60)
+      return NextResponse.json(
+        { error: `Too many attempts. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.` },
+        { status: 429, headers: { 'Retry-After': String(attempt.retryAfter), 'Cache-Control': 'no-store' } },
+      )
+    }
     if (!(await passwordMatches(password))) {
-      // Slows down guessing; the password should still be long.
+      // The attempt stays counted; the wait slows each guess as well.
       await sleep(800 + Math.floor(Math.random() * 400))
       throw new HttpError(401, 'Wrong password.')
     }
+    await loginSucceeded(db, client, attempt)
     // Only the display name is kept, in the cookie and on every change.
     const name = displayName(address)
-    const res = NextResponse.json({ ok: true, name, next: safeNext(next) })
+    const res = NextResponse.json({ ok: true, name, next: safeNext(next) }, { headers: { 'Cache-Control': 'no-store' } })
     res.cookies.set(SESSION_COOKIE, await signSession(name), sessionCookieOptions())
     return res
   } catch (e) {

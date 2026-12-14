@@ -2,12 +2,16 @@
 // in ALLOWED_EMAIL_DOMAINS, default catdev.org) and the team password. The
 // domain check alone proves nothing (anyone can type such an address); the
 // password is what keeps others out. Only a display name taken from the email
-// is kept and stamped on every change; the address itself is not stored.
+// is kept and stamped on every change; the address itself is not stored, on
+// the server or in the browser.
 // Sessions are signed cookies (HS256). The signing key is SESSION_SECRET, or,
-// when that is not set in production, a random key the server creates once and
-// keeps in the database, so no secret has to be copied by hand. Changing
-// TEAM_PASSWORD, the key or the allowed domains signs everyone out, because
-// each token carries a fingerprint of them.
+// when that is not set, a random key the server creates once and keeps in the
+// database, so no secret has to be copied by hand. Changing TEAM_PASSWORD, the
+// key or the allowed domains signs everyone out, because each token carries a
+// fingerprint of them.
+// The development password and signing key apply only to the embedded
+// database on a developer's machine: with a real database URL the production
+// rules hold, also under `next dev`.
 
 import { SignJWT, jwtVerify } from 'jose'
 
@@ -21,14 +25,23 @@ function isProductionRuntime(): boolean {
   return Boolean(process.env.VERCEL) || process.env.NODE_ENV === 'production'
 }
 
+// True only for local development on the embedded database (PGlite): not in
+// production, and no DATABASE_URL or POSTGRES_URL (the same test getDb in
+// lib/db.ts uses to pick PGlite). Only then may the development password and
+// signing key be used.
+export function devFallbacksAllowed(): boolean {
+  if (isProductionRuntime()) return false
+  return !(process.env.DATABASE_URL || process.env.POSTGRES_URL)
+}
+
 let storedSecret: Promise<string> | null = null
 
 export async function sessionSecret(): Promise<string> {
   const s = process.env.SESSION_SECRET
   if (s && s.length >= 32) return s
   if (s && s.length < 32) throw new AuthConfigError('SESSION_SECRET must be at least 32 characters.')
-  if (!isProductionRuntime()) return DEV_SECRET
-  // Production without SESSION_SECRET: the key kept in the database.
+  if (devFallbacksAllowed()) return DEV_SECRET
+  // A real database without SESSION_SECRET: the key kept in that database.
   if (!storedSecret) {
     storedSecret = (async () => {
       const [{ getDb }, { sessionKey }] = await Promise.all([import('./db'), import('./repo')])
@@ -70,13 +83,14 @@ export function displayName(email: string): string {
 
 export function teamPassword(): string {
   const p = process.env.TEAM_PASSWORD
+  const dev = devFallbacksAllowed()
   if (p) {
-    if (isProductionRuntime() && p.length < 12) {
+    if (!dev && p.length < 12) {
       throw new AuthConfigError('TEAM_PASSWORD must be at least 12 characters.')
     }
     return p
   }
-  if (isProductionRuntime()) throw new AuthConfigError('TEAM_PASSWORD is not set.')
+  if (!dev) throw new AuthConfigError('TEAM_PASSWORD is not set.')
   return 'outreach-dev'
 }
 
@@ -146,8 +160,46 @@ export function sessionCookieOptions() {
   }
 }
 
-// Only same-site relative paths may be used after login.
+// A placeholder origin to resolve `next` against; .invalid never resolves.
+const LOCAL_ORIGIN = 'http://local.invalid'
+
+// The page to open after sign-in: a path on this site, or '/'. Browsers drop
+// tabs and line breaks from URLs and read a backslash as a slash, so
+// '/\t/evil.example' would leave the site; any such character is refused. The
+// value is then resolved as a browser would and kept only if it stays on this
+// origin. The login page itself and API routes are not pages to land on.
 export function safeNext(next: string | undefined | null): string {
-  if (!next || !next.startsWith('/') || next.startsWith('//') || next.startsWith('/\\')) return '/'
-  return next
+  if (!next || !next.startsWith('/') || /[\u0000-\u001f\u007f\\]/.test(next)) return '/'
+  let url: URL
+  try {
+    url = new URL(next, LOCAL_ORIGIN)
+  } catch {
+    return '/'
+  }
+  if (url.origin !== LOCAL_ORIGIN) return '/'
+  const path = url.pathname
+  // '/.//evil.example' resolves to the path '//evil.example', which a browser
+  // reads as another site.
+  if (path.startsWith('//')) return '/'
+  const lower = path.toLowerCase()
+  if (lower === '/login' || lower.startsWith('/login/') || lower === '/api' || lower.startsWith('/api/')) return '/'
+  return path + url.search + url.hash
+}
+
+// The address a sign-in attempt comes from, as the platform reports it:
+// x-vercel-forwarded-for, then x-real-ip, then the first x-forwarded-for value.
+// On Vercel these are set by Vercel; elsewhere a client can choose them. The
+// address is never stored, only clientKey's keyed hash of it.
+export function clientAddress(headers: Headers): string {
+  for (const name of ['x-vercel-forwarded-for', 'x-real-ip', 'x-forwarded-for']) {
+    const first = headers.get(name)?.split(',')[0]?.trim().toLowerCase()
+    if (first) return first.slice(0, 100)
+  }
+  return 'unknown'
+}
+
+// An HMAC of the client's address, keyed with the session signing key, to
+// count failed sign-ins per client without keeping the address.
+export async function clientKey(headers: Headers): Promise<string> {
+  return hmac(await sessionSecret(), `client:${clientAddress(headers)}`)
 }

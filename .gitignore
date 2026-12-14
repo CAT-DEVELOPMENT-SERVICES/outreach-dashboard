@@ -9,8 +9,19 @@ out/
 next-env.d.ts
 test-results/
 playwright-report/
-# Seed and export files hold named people: never commit them.
+# Seed, research and export files name people: never commit them. In a
+# checkout they may sit only in private/. Every JSON file at the root is
+# ignored except the project's own configuration.
+private/
+research/
 seed/
+seed.json
 *.seed.json
+*.research.json
 outreach-export-*.json
+/*.json
+!/package.json
+!/package-lock.json
+!/tsconfig.json
+!/vercel.json
 .vercel

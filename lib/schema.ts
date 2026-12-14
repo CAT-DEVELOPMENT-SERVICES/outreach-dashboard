@@ -130,12 +130,19 @@ create table if not exists activity (
 );
 create index if not exists activity_company on activity(company_id);
 
+create table if not exists login_failures (
+  bucket text not null,
+  window_start timestamptz not null,
+  failures int not null default 0 check (failures >= 0),
+  primary key (bucket, window_start)
+);
+
 insert into meta(key, value)
 select 'data_version', coalesce(max(id), 0)::text from activity
 on conflict (key) do nothing
 `
 
-export const SCHEMA_VERSION = '2'
+export const SCHEMA_VERSION = '3'
 
 // How long DDL may wait for a table lock before it gives up and tries again.
 // CREATE INDEX IF NOT EXISTS locks its table even when the index exists, so

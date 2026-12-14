@@ -10,6 +10,7 @@ import ActivityFeed from './ActivityFeed'
 import AddCompanyDialog from './AddCompanyDialog'
 import Board from './Board'
 import CompanyDrawer from './CompanyDrawer'
+import { forgetStoredEmail } from './LoginForm'
 import ListView from './ListView'
 import StatsBar from './StatsBar'
 import { ToastProvider, useToast } from './Toaster'
@@ -116,6 +117,8 @@ function Dashboard() {
 
   async function signOut() {
     await fetch('/api/logout', { method: 'POST' })
+    // An address older versions kept on this browser goes too.
+    forgetStoredEmail()
     window.location.href = '/login'
   }
 
