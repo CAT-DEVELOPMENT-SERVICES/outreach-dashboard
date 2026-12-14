@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { ROLE_GROUPS } from '@/lib/stages'
 import type { Person } from '@/lib/types'
 import { SourceLink, Value } from '../ui'
-import { BlurField, RecordForm, SectionHead, ShowMore, changedFields, trimAll, plural, useConfirmDelete, useRun } from './shared'
+import { BlurField, RecordForm, SectionHead, ShowMore, changedFields, trimAll, plural, useConfirmDelete, useInlineForm, useRun } from './shared'
 import type { FieldSpec } from './shared'
 import type { TabProps } from './types'
 import styles from './drawer.module.css'
@@ -40,13 +40,13 @@ function personValues(p: Person): Record<string, string> {
 }
 
 function groupOrder(g: string): number {
-  const i = (ROLE_GROUPS as readonly string[]).indexOf(g)
+  const i = (ROLE_GROUPS as readonly string[]).indexOf(g.trim())
   return i === -1 ? ROLE_GROUPS.length : i
 }
 
 export default function PeopleTab({ company, idx, actions }: TabProps) {
   const run = useRun()
-  const [adding, setAdding] = useState(false)
+  const { open: adding, setOpen: setAdding, triggerRef: addRef } = useInlineForm()
   const people = idx.people.get(company.id) ?? []
   const interactions = idx.interactions.get(company.id) ?? []
 
@@ -94,7 +94,7 @@ export default function PeopleTab({ company, idx, actions }: TabProps) {
       <section className={styles.section} aria-labelledby={`drawer-${company.id}-people`}>
         <SectionHead id={`drawer-${company.id}-people`} title="People" count={people.length}>
           {!adding && (
-            <button type="button" className="btn btn-sm" onClick={() => setAdding(true)}>
+            <button ref={addRef} type="button" className="btn btn-sm" onClick={() => setAdding(true)}>
               Add person
             </button>
           )}
@@ -147,7 +147,7 @@ export default function PeopleTab({ company, idx, actions }: TabProps) {
 function PersonItem({ person: p, contacts, actions }: { person: Person; contacts: number; actions: TabProps['actions'] }) {
   const run = useRun()
   const confirmDelete = useConfirmDelete()
-  const [editing, setEditing] = useState(false)
+  const { open: editing, setOpen: setEditing, triggerRef: editRef } = useInlineForm()
   // The checkbox shows the new value until the refreshed record arrives.
   const [pending, setPending] = useState<boolean | null>(null)
   const [seenChecked, setSeenChecked] = useState(p.title_checked)
@@ -173,8 +173,8 @@ function PersonItem({ person: p, contacts, actions }: { person: Person; contacts
           submitLabel="Save"
           autoFocus
           onCancel={() => setEditing(false)}
-          onSubmit={async (v) => {
-            const patch = changedFields(personValues(p), v)
+          onSubmit={async (v, base) => {
+            const patch = changedFields(base, v)
             if (!Object.keys(patch).length) {
               setEditing(false)
               return true
@@ -193,7 +193,7 @@ function PersonItem({ person: p, contacts, actions }: { person: Person; contacts
       <div className={styles.itemHead}>
         <div className={styles.itemTitle}>{p.name}</div>
         <div className={styles.itemActions}>
-          <button type="button" className="btn btn-sm" onClick={() => setEditing(true)} aria-label={`Edit ${p.name}`}>
+          <button ref={editRef} type="button" className="btn btn-sm" onClick={() => setEditing(true)} aria-label={`Edit ${p.name}`}>
             Edit
           </button>
           <button
@@ -247,7 +247,8 @@ function PersonItem({ person: p, contacts, actions }: { person: Person; contacts
           <span className="spacer" />
           <label className={styles.checkRow}>
             <input type="checkbox" checked={checked} onChange={(e) => void toggle(e.target.checked)} />
-            Title re-checked<span className="sr-only"> for {p.name}</span>
+            <span className="sr-only">{p.name}: </span>
+            Title re-checked
           </label>
         </div>
       </div>

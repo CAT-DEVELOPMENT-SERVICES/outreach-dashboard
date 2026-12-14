@@ -1,11 +1,10 @@
 'use client'
 
-import { useState } from 'react'
-import { capacityText } from '@/lib/derive'
+import { basisLabel, capacityText } from '@/lib/derive'
 import { POWER_BASES, PROJECT_TYPES } from '@/lib/stages'
 import type { Project } from '@/lib/types'
 import { BasisBadge, SourceLink, Value } from '../ui'
-import { RecordForm, SectionHead, ShowMore, changedFields, trimAll, useConfirmDelete, useRun } from './shared'
+import { RecordForm, SectionHead, ShowMore, changedFields, trimAll, useConfirmDelete, useInlineForm, useRun } from './shared'
 import type { FieldSpec } from './shared'
 import type { TabProps } from './types'
 import styles from './drawer.module.css'
@@ -30,14 +29,16 @@ const EMPTY: Record<string, string> = {
   power_basis: 'not public',
 }
 
+// A blank stored basis is shown as "not public" everywhere, so the edit form
+// starts from that value too rather than an empty required select.
 function projectValues(p: Project): Record<string, string> {
-  return Object.fromEntries(KEYS.map((k) => [k, String(p[k] ?? '')]))
+  return { ...Object.fromEntries(KEYS.map((k) => [k, String(p[k] ?? '')])), power_basis: basisLabel(p) }
 }
 
 
 export default function ProjectsTab({ company, idx, actions }: TabProps) {
   const run = useRun()
-  const [adding, setAdding] = useState(false)
+  const { open: adding, setOpen: setAdding, triggerRef: addRef } = useInlineForm()
   const projects = idx.projects.get(company.id) ?? []
   const pipeline = projects.filter((p) => p.type === 'Pipeline')
   const completed = projects.filter((p) => p.type === 'Completed')
@@ -50,7 +51,7 @@ export default function ProjectsTab({ company, idx, actions }: TabProps) {
           Capacity is shown as recorded, with its power basis.
         </span>
         {!adding && (
-          <button type="button" className="btn btn-sm" onClick={() => setAdding(true)}>
+          <button ref={addRef} type="button" className="btn btn-sm" onClick={() => setAdding(true)}>
             Add project
           </button>
         )}
@@ -114,7 +115,7 @@ function ProjectSection({
 function ProjectItem({ project: p, actions }: { project: Project; actions: TabProps['actions'] }) {
   const run = useRun()
   const confirmDelete = useConfirmDelete()
-  const [editing, setEditing] = useState(false)
+  const { open: editing, setOpen: setEditing, triggerRef: editRef } = useInlineForm()
   const label = p.name || p.id
 
   if (editing) {
@@ -127,8 +128,8 @@ function ProjectItem({ project: p, actions }: { project: Project; actions: TabPr
           submitLabel="Save"
           autoFocus
           onCancel={() => setEditing(false)}
-          onSubmit={async (v) => {
-            const patch = changedFields(projectValues(p), v)
+          onSubmit={async (v, base) => {
+            const patch = changedFields(base, v)
             if (!Object.keys(patch).length) {
               setEditing(false)
               return true
@@ -149,7 +150,7 @@ function ProjectItem({ project: p, actions }: { project: Project; actions: TabPr
       <div className={styles.itemHead}>
         <div className={styles.itemTitle}>{p.name || <Value v="" unknown="name not recorded" />}</div>
         <div className={styles.itemActions}>
-          <button type="button" className="btn btn-sm" onClick={() => setEditing(true)} aria-label={`Edit ${label}`}>
+          <button ref={editRef} type="button" className="btn btn-sm" onClick={() => setEditing(true)} aria-label={`Edit ${label}`}>
             Edit
           </button>
           <button

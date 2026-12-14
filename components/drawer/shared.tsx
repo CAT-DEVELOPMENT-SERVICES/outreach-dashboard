@@ -4,7 +4,7 @@
 // toasts, a field that saves on blur, a generic add or edit form, and long text
 // with a Show more toggle.
 
-import { useCallback, useId, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react'
 import { useToast } from '../Toaster'
 import { Value } from '../ui'
@@ -78,17 +78,19 @@ interface BlurFieldProps {
 }
 
 // A text field that saves when it loses focus, and only if the value changed.
-// While the field has focus a teammate's change does not overwrite what is being
-// typed; a failed save keeps the text and shows the server's message under it.
+// While the field has focus or is saving, a teammate's change (or an optimistic
+// update being rolled back) does not overwrite what was typed; a failed save
+// keeps the text and shows the server's message under it.
 export function BlurField({ label, value, onSave, multiline, type = 'text', placeholder, inputClassName, hint, rows }: BlurFieldProps) {
   const id = useId()
   const [draft, setDraft] = useState(value)
   const [base, setBase] = useState(value)
   const [focused, setFocused] = useState(false)
+  const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  // Adopt a new server value when the field is not being edited.
-  if (!focused && value !== base) {
+  // Adopt a new server value when the field is neither being edited nor saved.
+  if (!focused && !saving && value !== base) {
     setBase(value)
     setDraft(value)
     setError(null)
@@ -102,7 +104,9 @@ export function BlurField({ label, value, onSave, multiline, type = 'text', plac
       return
     }
     setBase(value)
+    setSaving(true)
     const r = await onSave(draft)
+    setSaving(false)
     setError(r.ok ? null : r.message)
   }
 
@@ -180,7 +184,10 @@ interface RecordFormProps {
   fields: FieldSpec[]
   initial: Record<string, string>
   submitLabel: string
-  onSubmit: (values: Record<string, string>) => Promise<boolean>
+  // `base` holds the values the form opened with. An edit form sends only the
+  // fields that differ from it, so a teammate's change to another field while
+  // the form is open is not overwritten with the old value.
+  onSubmit: (values: Record<string, string>, base: Record<string, string>) => Promise<boolean>
   onCancel?: () => void
   resetOnSuccess?: boolean
   validate?: (values: Record<string, string>) => string | null
@@ -190,10 +197,16 @@ interface RecordFormProps {
 
 function optionPairs(options: readonly Option[], current: string): { value: string; label: string }[] {
   const pairs = options.map((o) => (typeof o === 'string' ? { value: o, label: o } : o))
-  // A stored value outside the list (older data) stays selectable, so an edit
-  // never changes it silently.
-  if (current && !pairs.some((p) => p.value === current)) pairs.unshift({ value: current, label: current })
+  // A stored value outside the list (older data, or blank) stays selectable and
+  // is what the control shows, so an edit never changes it silently.
+  if (!pairs.some((p) => p.value === current)) pairs.unshift({ value: current, label: current || 'Not set' })
   return pairs
+}
+
+function pick(fields: FieldSpec[], from: Record<string, string>): Record<string, string> {
+  const v: Record<string, string> = {}
+  for (const f of fields) v[f.key] = from[f.key] ?? ''
+  return v
 }
 
 // One form for adding or editing a record. Values are strings; the caller maps
@@ -212,15 +225,14 @@ export function RecordForm({
   autoFocus,
 }: RecordFormProps) {
   const id = useId()
-  const [values, setValues] = useState<Record<string, string>>(() => {
-    const v: Record<string, string> = {}
-    for (const f of fields) v[f.key] = initial[f.key] ?? ''
-    return v
-  })
+  // The values the form opened with, fixed until a reset; the dashboard state
+  // refreshes every few seconds and must not move them.
+  const [base, setBase] = useState<Record<string, string>>(() => pick(fields, initial))
+  const [values, setValues] = useState<Record<string, string>>(base)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const dirty = fields.some((f) => (values[f.key] ?? '') !== (initial[f.key] ?? ''))
+  const dirty = fields.some((f) => (values[f.key] ?? '') !== (base[f.key] ?? ''))
 
   function set(key: string, v: string) {
     setValues((cur) => ({ ...cur, [key]: v }))
@@ -241,11 +253,11 @@ export function RecordForm({
     }
     setError(null)
     setBusy(true)
-    const ok = await onSubmit(values)
+    const ok = await onSubmit(values, base)
     setBusy(false)
     if (ok && resetOnSuccess) {
-      const v: Record<string, string> = {}
-      for (const f of fields) v[f.key] = initial[f.key] ?? ''
+      const v = pick(fields, initial)
+      setBase(v)
       setValues(v)
     }
   }
@@ -349,6 +361,21 @@ export function ShowMore({ text, limit = 220, unknown = 'not recorded' }: { text
 }
 
 /* -------------------------------------------------------- Small helpers */
+
+// Open state for an inline add or edit form. When the form closes (saved or
+// cancelled) and focus was left on the page body, focus returns to the button
+// that opened it, so keyboard users keep their place.
+export function useInlineForm() {
+  const [open, setOpen] = useState(false)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const wasOpen = useRef(false)
+  useEffect(() => {
+    const active = document.activeElement
+    if (wasOpen.current && !open && (!active || active === document.body)) triggerRef.current?.focus()
+    wasOpen.current = open
+  }, [open])
+  return { open, setOpen, triggerRef }
+}
 
 // Confirm, then delete. Returns true when the record was deleted.
 export function useConfirmDelete() {

@@ -1,9 +1,8 @@
 'use client'
 
-import { useState } from 'react'
 import type { Software } from '@/lib/types'
 import { SourceLink, Value } from '../ui'
-import { RecordForm, SectionHead, ShowMore, changedFields, trimAll, useConfirmDelete, useRun } from './shared'
+import { RecordForm, SectionHead, ShowMore, changedFields, trimAll, useConfirmDelete, useInlineForm, useRun } from './shared'
 import type { FieldSpec } from './shared'
 import type { TabProps } from './types'
 import styles from './drawer.module.css'
@@ -23,14 +22,14 @@ function softwareValues(s: Software): Record<string, string> {
 
 export default function SoftwareTab({ company, idx, actions }: TabProps) {
   const run = useRun()
-  const [adding, setAdding] = useState(false)
+  const { open: adding, setOpen: setAdding, triggerRef: addRef } = useInlineForm()
   const tools = idx.software.get(company.id) ?? []
 
   return (
     <section className={styles.section} aria-labelledby={`drawer-${company.id}-software`}>
       <SectionHead id={`drawer-${company.id}-software`} title="Software in use" count={tools.length}>
         {!adding && (
-          <button type="button" className="btn btn-sm" onClick={() => setAdding(true)}>
+          <button ref={addRef} type="button" className="btn btn-sm" onClick={() => setAdding(true)}>
             Add tool
           </button>
         )}
@@ -73,7 +72,7 @@ export default function SoftwareTab({ company, idx, actions }: TabProps) {
 function SoftwareItem({ item: s, actions }: { item: Software; actions: TabProps['actions'] }) {
   const run = useRun()
   const confirmDelete = useConfirmDelete()
-  const [editing, setEditing] = useState(false)
+  const { open: editing, setOpen: setEditing, triggerRef: editRef } = useInlineForm()
 
   if (editing) {
     return (
@@ -85,8 +84,8 @@ function SoftwareItem({ item: s, actions }: { item: Software; actions: TabProps[
           submitLabel="Save"
           autoFocus
           onCancel={() => setEditing(false)}
-          onSubmit={async (v) => {
-            const patch = changedFields(softwareValues(s), v)
+          onSubmit={async (v, base) => {
+            const patch = changedFields(base, v)
             if (!Object.keys(patch).length) {
               setEditing(false)
               return true
@@ -108,7 +107,7 @@ function SoftwareItem({ item: s, actions }: { item: Software; actions: TabProps[
           {s.category ? <span className="badge badge-accent">{s.category}</span> : <Value v="" unknown="category not recorded" />}
         </div>
         <div className={styles.itemActions}>
-          <button type="button" className="btn btn-sm" onClick={() => setEditing(true)} aria-label={`Edit ${s.tool}`}>
+          <button ref={editRef} type="button" className="btn btn-sm" onClick={() => setEditing(true)} aria-label={`Edit ${s.tool}`}>
             Edit
           </button>
           <button

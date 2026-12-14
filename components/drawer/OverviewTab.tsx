@@ -1,11 +1,10 @@
 'use client'
 
-import { useState } from 'react'
 import type { ReactNode } from 'react'
 import { daysSince, isDueSoon, isOverdue, splitList } from '@/lib/derive'
 import type { Company } from '@/lib/types'
 import { Value, formatDate, timeAgo } from '../ui'
-import { BlurField, RecordForm, changedFields, plural, relativeDays, useRun } from './shared'
+import { BlurField, RecordForm, changedFields, plural, relativeDays, useInlineForm, useRun } from './shared'
 import type { FieldSpec } from './shared'
 import type { TabProps } from './types'
 import styles from './drawer.module.css'
@@ -43,7 +42,7 @@ function researchValues(c: Company): Record<string, string> {
 
 export default function OverviewTab({ company, actions, todayIso }: TabProps) {
   const run = useRun()
-  const [editing, setEditing] = useState(false)
+  const { open: editing, setOpen: setEditing, triggerRef: editRef } = useInlineForm()
   const overdue = isOverdue(company, todayIso)
   const dueSoon = isDueSoon(company, todayIso)
   const dueIn = daysSince(company.next_step_due, todayIso)
@@ -104,7 +103,7 @@ export default function OverviewTab({ company, actions, todayIso }: TabProps) {
           <div className={styles.cardHead}>
             <h3 id={`drawer-${company.id}-research`}>Research</h3>
             {!editing && (
-              <button type="button" className="btn btn-sm" onClick={() => setEditing(true)}>
+              <button ref={editRef} type="button" className="btn btn-sm" onClick={() => setEditing(true)} aria-label="Edit research">
                 Edit
               </button>
             )}
@@ -117,8 +116,8 @@ export default function OverviewTab({ company, actions, todayIso }: TabProps) {
               submitLabel="Save"
               autoFocus
               onCancel={() => setEditing(false)}
-              onSubmit={async (values) => {
-                const patch = changedFields(researchValues(company), values)
+              onSubmit={async (values, base) => {
+                const patch = changedFields(base, values)
                 if (!Object.keys(patch).length) {
                   setEditing(false)
                   return true
@@ -147,8 +146,8 @@ function ResearchRow({ label, field, value }: { label: string; field: ResearchKe
     const list = splitList(value ?? '')
     body = list.length ? (
       <span className="row-wrap">
-        {list.map((m) => (
-          <span key={m} className="badge badge-accent">
+        {list.map((m, i) => (
+          <span key={`${i}-${m}`} className="badge badge-accent">
             {m}
           </span>
         ))}

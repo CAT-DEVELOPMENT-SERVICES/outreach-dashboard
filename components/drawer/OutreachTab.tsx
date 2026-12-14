@@ -1,10 +1,9 @@
 'use client'
 
-import { useState } from 'react'
 import { CHANNELS, DIRECTIONS, stageLabel } from '@/lib/stages'
 import type { Interaction, Person } from '@/lib/types'
 import { Value, formatDate, timeAgo } from '../ui'
-import { RecordForm, SectionHead, ShowMore, changedFields, plural, trimAll, useConfirmDelete, useRun } from './shared'
+import { RecordForm, SectionHead, ShowMore, changedFields, plural, trimAll, useConfirmDelete, useInlineForm, useRun } from './shared'
 import type { FieldSpec } from './shared'
 import type { TabProps } from './types'
 import styles from './drawer.module.css'
@@ -130,7 +129,7 @@ function ContactEntry({
 }) {
   const run = useRun()
   const confirmDelete = useConfirmDelete()
-  const [editing, setEditing] = useState(false)
+  const { open: editing, setOpen: setEditing, triggerRef: editRef } = useInlineForm()
   const what = `contact of ${formatDate(i.date)} (${i.direction.toLowerCase()}, ${i.channel})`
 
   if (editing) {
@@ -143,8 +142,8 @@ function ContactEntry({
           submitLabel="Save"
           autoFocus
           onCancel={() => setEditing(false)}
-          onSubmit={async (v) => {
-            const patch = changedFields(contactValues(i), v)
+          onSubmit={async (v, base) => {
+            const patch = changedFields(base, v)
             if (!Object.keys(patch).length) {
               setEditing(false)
               return true
@@ -168,7 +167,7 @@ function ContactEntry({
           <span className="small">{i.channel}</span>
         </div>
         <div className={styles.itemActions}>
-          <button type="button" className="btn btn-sm" onClick={() => setEditing(true)} aria-label={`Edit the ${what}`}>
+          <button ref={editRef} type="button" className="btn btn-sm" onClick={() => setEditing(true)} aria-label={`Edit the ${what}`}>
             Edit
           </button>
           <button

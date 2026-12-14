@@ -3,8 +3,9 @@
 // Company detail drawer: everything known about one developer (research,
 // people, projects, software, sources) and the team's outreach log. A modal
 // right-hand panel: focus moves in when it opens and stays inside; it closes on
-// Escape, on the backdrop and on the Close button, after asking if a form holds
-// unsaved input. Fields that save on blur are flushed before it closes.
+// Escape and on the Close button at once, and on a backdrop click (the usual
+// accidental close) after asking if an add or edit form holds unsaved input.
+// Fields that save on blur are flushed before it closes.
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
@@ -47,8 +48,10 @@ const PANELS: Record<TabId, (p: TabProps) => ReactNode> = {
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
+// Controls reachable with Tab: visible and not taken out of the tab order
+// (the inactive tabs carry tabindex -1).
 function focusables(root: HTMLElement): HTMLElement[] {
-  return [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.getClientRects().length > 0)
+  return [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.tabIndex >= 0 && el.getClientRects().length > 0)
 }
 
 export default function CompanyDrawer(props: CompanyDrawerProps) {
@@ -65,7 +68,7 @@ export default function CompanyDrawer(props: CompanyDrawerProps) {
 
   const tabs: { id: TabId; label: string; count?: number }[] = [
     { id: 'overview', label: 'Overview' },
-    { id: 'people', label: 'Contact and people', count: idx.people.get(company.id)?.length ?? 0 },
+    { id: 'people', label: 'People and contact', count: idx.people.get(company.id)?.length ?? 0 },
     { id: 'projects', label: 'Projects', count: idx.projects.get(company.id)?.length ?? 0 },
     { id: 'software', label: 'Software', count: idx.software.get(company.id)?.length ?? 0 },
     { id: 'outreach', label: 'Outreach', count: idx.interactions.get(company.id)?.length ?? 0 },
@@ -74,15 +77,22 @@ export default function CompanyDrawer(props: CompanyDrawerProps) {
   ]
 
   const close = useCallback(() => {
-    const root = drawerRef.current
-    if (root?.querySelector('[data-dirty="true"]') && !window.confirm('A form in this drawer has unsaved input. Close and discard it?')) {
-      return
-    }
     // Blurring the focused field runs its save-on-blur before the drawer goes.
+    const root = drawerRef.current
     const active = document.activeElement
     if (active instanceof HTMLElement && root?.contains(active)) active.blur()
     onClose()
   }, [onClose])
+
+  function closeFromBackdrop() {
+    if (
+      drawerRef.current?.querySelector('[data-dirty="true"]') &&
+      !window.confirm('A form in this drawer has unsaved input. Close and discard it?')
+    ) {
+      return
+    }
+    close()
+  }
 
   // Focus moves to the company name on open and back to where it was on close.
   useEffect(() => {
@@ -157,7 +167,7 @@ export default function CompanyDrawer(props: CompanyDrawerProps) {
 
   return (
     <>
-      <div className="drawer-backdrop" onClick={close} aria-hidden="true" />
+      <div className="drawer-backdrop" onClick={closeFromBackdrop} aria-hidden="true" />
       <aside ref={drawerRef} className="drawer" role="dialog" aria-modal="true" aria-labelledby={headingId} tabIndex={-1}>
         <div className="drawer-head">
           <DrawerHeader

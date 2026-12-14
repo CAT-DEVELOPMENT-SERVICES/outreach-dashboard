@@ -165,10 +165,12 @@ function BlockFace({ company, view }: { company: Company; view: BlockView }) {
 // ---------------------------------------------------------------- drag set-up
 
 const ARROWS = new Set(['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp'])
+// Furthest a keyboard-moved block sits below the top of its new area (px).
+const MAX_DROP_OFFSET = 72
 
 // Arrow keys jump between areas instead of nudging the block by pixels:
 // Right and Left go to the next or previous stage in board order, Down and Up
-// to the nearest area below or above. The block is centred in its new area.
+// to the nearest area below or above.
 const areaCoordinates: KeyboardCoordinateGetter = (event, { context }) => {
   if (!ARROWS.has(event.code)) return undefined
   event.preventDefault()
@@ -202,11 +204,19 @@ const areaCoordinates: KeyboardCoordinateGetter = (event, { context }) => {
     }
   }
 
-  const rect = target !== undefined ? droppableRects.get(target) : undefined
+  if (target === undefined) return undefined
+  // Right and Left can jump to another row, and the sensor only scrolls along
+  // the arrow's own axis, so bring that area into view first. The rects follow
+  // the scroll (dnd-kit Rect), so they are read after it.
+  if (event.code === 'ArrowRight' || event.code === 'ArrowLeft') {
+    droppableContainers.getNodeFor(target)?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }
+  const rect = droppableRects.get(target)
   if (!rect) return undefined
+  // Centred across, and near the top of a tall area so it stays in view.
   return {
     x: rect.left + Math.max(0, (rect.width - collisionRect.width) / 2),
-    y: rect.top + Math.max(0, (rect.height - collisionRect.height) / 2),
+    y: rect.top + Math.min(MAX_DROP_OFFSET, Math.max(0, (rect.height - collisionRect.height) / 2)),
   }
 }
 
@@ -419,7 +429,7 @@ export default function Board(props: BoardProps) {
       onDragCancel={finish}
     >
       <div ref={rootRef} className={styles.board}>
-        <p className={cx('muted', 'xs', styles.help)}>
+        <p className={cx('xs', styles.help)}>
           Drag a company into another area to change its stage. Keyboard: Space to pick up, arrow keys to move, Space to
           drop, Escape to cancel.
         </p>
