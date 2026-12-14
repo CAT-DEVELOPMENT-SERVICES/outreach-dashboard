@@ -6,8 +6,8 @@
 // server validates every row again and refuses personal contact details; its
 // message is shown as it is.
 
-import { useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
-import { api, type ImportResult } from '@/lib/client'
+import { useId, useRef, useState, type ChangeEvent, type FormEvent, type MouseEvent } from 'react'
+import { api, ApiError, type ImportResult } from '@/lib/client'
 import { formatDate } from './ui'
 import styles from './ImportExport.module.css'
 
@@ -148,14 +148,30 @@ export default function ImportExport() {
   const [result, setResult] = useState<ImportResult | null>(null)
   const readSeq = useRef(0)
 
-  async function onFile(e: ChangeEvent<HTMLInputElement>) {
-    const chosen = e.target.files?.[0] ?? null
-    const seq = ++readSeq.current
+  // Forgets the loaded file and cancels any read still running. A later read
+  // result is ignored because its sequence number is no longer current.
+  function clearFile() {
+    readSeq.current += 1
     setFile(null)
     setFileError(null)
+    setReading(false)
     setError(null)
     setResult(null)
     setConfirm('')
+  }
+
+  // Clearing the input before the picker opens makes choosing the same file
+  // again (for example after fixing it) fire a change and be read afresh,
+  // instead of importing the content read the first time.
+  function onFileClick(e: MouseEvent<HTMLInputElement>) {
+    e.currentTarget.value = ''
+    clearFile()
+  }
+
+  async function onFile(e: ChangeEvent<HTMLInputElement>) {
+    const chosen = e.target.files?.[0] ?? null
+    clearFile()
+    const seq = readSeq.current
     if (!chosen) return
     if (chosen.size > MAX_FILE_BYTES) {
       setFileError(`${chosen.name} is ${mb(chosen.size)}, too large to be a dashboard file. The server accepts up to ${mb(MAX_SEND_BYTES)} of data in one import.`)
@@ -199,7 +215,14 @@ export default function ImportExport() {
       setResult(res)
       setConfirm('')
     } catch (err) {
-      setError(err instanceof Error && err.message ? err.message : 'The import failed. Nothing was changed.')
+      // A server answer comes back as ApiError with the server's own message.
+      // Anything else (a network failure) means no answer arrived, so whether
+      // the import ran is unknown; say so rather than claim nothing changed.
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'No answer from the server, so it is not known whether the import ran. Open the dashboard to check before trying again.',
+      )
     } finally {
       setBusy(false)
     }
@@ -255,6 +278,7 @@ export default function ImportExport() {
                 className={styles.fileInput}
                 type="file"
                 accept="application/json,.json"
+                onClick={onFileClick}
                 onChange={onFile}
                 disabled={busy}
                 aria-describedby={id('file-hint')}
