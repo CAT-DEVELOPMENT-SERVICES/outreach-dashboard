@@ -238,14 +238,72 @@ describe('next step of a logged contact (ux-3, data-3)', () => {
     const what = 'contact of 14 Dec 2026 (outbound, Email)'
     const i = { direction: 'Outbound', next_step: 'Chase', next_step_due: '2026-12-16' } as Interaction
     const c = { stage: 'contacted' as const, next_step: 'Chase', next_step_due: '2026-12-16' }
-    expect(deleteContactQuestion(what, i, c, 1)).toBe(
+    const inbound = { direction: 'Inbound', next_step: '', next_step_due: null } as Interaction
+    const outbound = { ...inbound, direction: 'Outbound' } as Interaction
+    expect(deleteContactQuestion(what, i, c, [inbound])).toBe(
       `Delete the ${what}? The company's next step and due date, which this contact set, are cleared. ` +
         'No other outbound contact is logged, so the company goes back to Need to contact. The count of contacts goes down by one.',
     )
-    expect(deleteContactQuestion(what, i, { ...c, next_step: 'Other' }, 2)).toBe(`Delete the ${what}? The count of contacts goes down by one.`)
-    expect(deleteContactQuestion(what, { ...i, direction: 'Inbound' }, { ...c, next_step: '' }, 0)).toBe(
+    expect(deleteContactQuestion(what, i, { ...c, next_step: 'Other' }, [outbound])).toBe(
       `Delete the ${what}? The count of contacts goes down by one.`,
     )
+    expect(deleteContactQuestion(what, { ...i, direction: 'Inbound' }, { ...c, next_step: '' }, [])).toBe(
+      `Delete the ${what}? The count of contacts goes down by one.`,
+    )
+    // Another contact carries the same step and date, so it is not cleared.
+    expect(deleteContactQuestion(what, i, c, [{ ...inbound, next_step: 'Chase', next_step_due: '2026-12-16' }])).toBe(
+      `Delete the ${what}? No other outbound contact is logged, so the company goes back to Need to contact. ` +
+        'The count of contacts goes down by one.',
+    )
+    // The same step with another date is a different pair.
+    expect(deleteContactQuestion(what, i, c, [{ ...outbound, next_step: 'Chase', next_step_due: '2026-12-17' }])).toBe(
+      `Delete the ${what}? The company's next step and due date, which this contact set, are cleared. The count of contacts goes down by one.`,
+    )
+  })
+
+  it('deleting one of two contacts with the same next step keeps it while the other carries it (duplicate)', async () => {
+    const a = await createInteraction(db, contact({ next_step: 'Chase', next_step_due: '2026-12-16' }), 'Sam')
+    const b = await createInteraction(db, contact({ next_step: 'Chase', next_step_due: '2026-12-16' }), 'Sam')
+    // The confirmation the drawer shows says the same as the server does.
+    const s = await getState(db)
+    const others = s.interactions.filter((x) => x.company_id === 'C001' && x.id !== a.id)
+    expect(deleteContactQuestion('contact', a, await company('C001'), others)).toBe(
+      'Delete the contact? The count of contacts goes down by one.',
+    )
+    await deleteInteraction(db, a.id, 'Kim')
+    let c = await company('C001')
+    expect([c.stage, c.next_step, c.next_step_due, c.contacts_count]).toEqual(['contacted', 'Chase', '2026-12-16', 1])
+    expect((await getState(db)).activity[0]).toMatchObject({ entity: 'interaction', action: 'delete' })
+
+    // Once the last contact carrying it goes, the next step is cleared.
+    await deleteInteraction(db, b.id, 'Kim')
+    c = await company('C001')
+    expect([c.stage, c.next_step, c.next_step_due, c.contacts_count]).toEqual(['need_to_contact', '', null, 0])
+  })
+
+  it('the same next step from an older and a newer contact: deleting either keeps it', async () => {
+    const older = await createInteraction(db, contact({ next_step: 'Chase', next_step_due: '2026-12-16' }), 'Sam')
+    await createInteraction(db, contact({ date: '2026-12-15', direction: 'Inbound', next_step: 'Chase', next_step_due: '2026-12-16' }), 'Sam')
+    await deleteInteraction(db, older.id, 'Kim')
+    const c = await company('C001')
+    // The inbound contact still carries the step; no outbound is left, so the
+    // stage goes back.
+    expect([c.stage, c.next_step, c.next_step_due]).toEqual(['need_to_contact', 'Chase', '2026-12-16'])
+  })
+
+  it('editing an earlier contact that carries the same next step as a later one leaves the company alone', async () => {
+    const a = await createInteraction(db, contact({ next_step: 'Chase', next_step_due: '2026-12-16' }), 'Sam')
+    const b = await createInteraction(db, contact({ next_step: 'Chase', next_step_due: '2026-12-16' }), 'Sam')
+    await updateInteraction(db, a.id, { next_step_due: '2026-12-20' }, 'Kim')
+    let c = await company('C001')
+    expect([c.next_step, c.next_step_due]).toEqual(['Chase', '2026-12-16'])
+    expect((await getState(db)).activity[0]).toMatchObject({ entity: 'interaction', action: 'update' })
+
+    // The later contact set the pair, so editing it moves the company.
+    await updateInteraction(db, b.id, { next_step_due: '2026-12-22' }, 'Kim')
+    c = await company('C001')
+    expect([c.next_step, c.next_step_due]).toEqual(['Chase', '2026-12-22'])
+    expect((await getState(db)).activity[0]).toMatchObject({ entity: 'company', summary: 'edited next step due date (from edited contact)' })
   })
 })
 
@@ -290,6 +348,60 @@ describe('company row lock (data-4), two connections', () => {
       release.open()
     }
     expect((await company('C001')).stage).toBe('meeting_booked')
+  })
+})
+
+describe('person delete and Replace (R2)', () => {
+  it('a person delete takes the people lock, which every import holds, before it touches a row', async () => {
+    const log: string[] = []
+    await deleteChild(recording(db, log), 'people', 'P001', 'A')
+    const first = log.findIndex((q) => /^select pg_advisory_xact_lock/.test(q))
+    const del = log.findIndex((q) => /^delete from people/.test(q))
+    expect(first).toBeGreaterThanOrEqual(0)
+    expect(first).toBeLessThan(del)
+    // Other deletes take no table lock.
+    const other: string[] = []
+    await deleteChild(recording(db, other), 'projects', 'J001', 'A')
+    expect(other.some((q) => q.includes('pg_advisory_xact_lock'))).toBe(false)
+  })
+
+  it.skipIf(!onPostgres)('a person deleted while a Replace restore runs waits for it instead of deadlocking, two connections', async () => {
+    // A contact at another company is first in the table, so Replace stops
+    // at it after it has redacted the person rows of the history.
+    await createInteraction(db, contact({ company_id: 'C002' }), 'A')
+    const p = await createChild(db, 'people', { company_id: 'C001', name: 'Erase Me' }, 'A')
+    await updateChild(db, 'people', String(p.id), { title: 'Director' }, 'A')
+    await createInteraction(db, contact({ person_id: String(p.id) }), 'A')
+    const backup = await exportData(db)
+    const release = gate()
+    const held = gate()
+    const holder = db.tx(async (tx) => {
+      await tx.query(`select * from interactions where company_id = 'C002' for update`)
+      held.open()
+      await release.p
+    })
+    const results: Record<string, string> = {}
+    const outcome = (key: string) => [
+      () => (results[key] = 'ok'),
+      (e: { code?: string; message?: string }) => (results[key] = `failed ${e.code ?? ''} ${e.message ?? ''}`),
+    ] as const
+    try {
+      await held.p
+      const replace = importData(db, backup, 'replace', 'R').then(...outcome('replace'))
+      await sleep(400)
+      const del = deleteChild(db, 'people', String(p.id), 'D').then(...outcome('del'))
+      await sleep(400)
+      release.open()
+      await holder
+      await Promise.all([replace, del])
+    } finally {
+      release.open()
+    }
+    expect(results).toEqual({ replace: 'ok', del: 'ok' })
+    // The delete ran after the restore: the person is gone and named nowhere.
+    const s = await getState(db)
+    expect(s.people.some((x) => x.id === p.id)).toBe(false)
+    for (const r of await activityRows()) expect(`${r.summary} ${r.detail ?? ''}`).not.toContain('Erase Me')
   })
 })
 
@@ -416,6 +528,48 @@ describe('schema check (data-7)', () => {
     const again: string[] = []
     await ensureSchema(recording(db, again))
     expect(again.some((q) => DDL.test(q))).toBe(false)
+  })
+
+  it('runs no DDL and keeps the version when the stored schema is newer than the code (R3)', async () => {
+    const ahead = String(Number(SCHEMA_VERSION) + 1)
+    await db.query(`update meta set value = $1 where key = 'schema_version'`, [ahead])
+    const log: string[] = []
+    await ensureSchema(recording(db, log))
+    expect(log.some((q) => DDL.test(q) || /\b(insert|update)\b/i.test(q))).toBe(false)
+    expect(attempts(log)).toBe(0)
+    expect(await storedSchemaVersion(db)).toBe(ahead)
+    // Two digits compare as numbers, not as text ('10' is newer than '2').
+    await db.query(`update meta set value = '10' where key = 'schema_version'`)
+    const ten: string[] = []
+    await ensureSchema(recording(db, ten))
+    expect(ten.some((q) => DDL.test(q))).toBe(false)
+    expect(await storedSchemaVersion(db)).toBe('10')
+  })
+
+  it('a cold start that finds a newer version once it holds the schema lock runs no DDL (R3)', async () => {
+    // The first read, outside the lock, still sees an old version; by the time
+    // the lock is held a newer build has upgraded the database.
+    const ahead = String(Number(SCHEMA_VERSION) + 1)
+    await db.query(`update meta set value = $1 where key = 'schema_version'`, [ahead])
+    const log: string[] = []
+    const inner = recording(db, log)
+    const stale: Db = {
+      ...inner,
+      query: <T,>(text: string, params?: unknown[]) =>
+        /^select value from meta where key = 'schema_version'/.test(text)
+          ? Promise.resolve([{ value: '1' }] as T[])
+          : inner.query<T>(text, params),
+    }
+    await ensureSchema(stale)
+    expect(attempts(log)).toBe(1)
+    expect(log.some((q) => DDL.test(q))).toBe(false)
+    expect(await storedSchemaVersion(db)).toBe(ahead)
+  })
+
+  it('treats a stored version that is not a whole number as out of date', async () => {
+    await db.query(`update meta set value = 'x' where key = 'schema_version'`)
+    await ensureSchema(db)
+    expect(await storedSchemaVersion(db)).toBe(SCHEMA_VERSION)
   })
 
   it('retries the DDL once after a deadlock or a lock timeout, then gives up', async () => {

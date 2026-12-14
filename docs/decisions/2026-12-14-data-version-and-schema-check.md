@@ -13,7 +13,7 @@ A code review (findings data-6 and data-7) found two faults.
 
 1. **The data version is a counter in `meta`** (key `data_version`). Every write transaction (`writeTx` in `lib/repo.ts`) that records activity moves it on as its last statement. The row lock makes writers queue at that point, so versions follow commit order. The counter is never lower than the highest activity id, so tabs opened before this change keep refreshing. `logActivity` refuses to run outside `writeTx`, so no write can skip the bump.
 2. `/api/version` and `getState` read the counter. `getState` reads it before the data, so a client never holds a version newer than its data.
-3. **`ensureSchema` reads `meta.schema_version` first** (a new database without `meta` counts as none) and runs no DDL when it equals `SCHEMA_VERSION`. Otherwise it runs the DDL with a lock timeout of 3 seconds and retries once on a deadlock or a lock timeout. A second failure fails that request; the next request tries again.
+3. **`ensureSchema` reads `meta.schema_version` first** (a new database without `meta` counts as none) and runs no DDL when it equals `SCHEMA_VERSION` (amended the same day: or is newer, see `2026-12-14-schema-newer-version.md`). Otherwise it runs the DDL with a lock timeout of 3 seconds and retries once on a deadlock or a lock timeout. A second failure fails that request; the next request tries again.
 4. `SCHEMA_VERSION` is now 2: that step creates `data_version`, starting at the highest activity id. **Every change to `SCHEMA_SQL` must bump `SCHEMA_VERSION`**, or existing databases never receive it. The stored version is never lowered.
 
 ## Not chosen

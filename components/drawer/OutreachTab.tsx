@@ -75,8 +75,9 @@ export default function OutreachTab({ company, idx, actions, todayIso }: TabProp
         <h3 id={`drawer-${company.id}-log`}>Log a contact</h3>
         <p className={`muted small ${styles.flush}`}>
           Logging the first outbound contact moves the company from {stageLabel('need_to_contact')} to {stageLabel('contacted')}. A next
-          step or due date entered here replaces the company&apos;s next step and due date, both together. Editing or deleting the contact
-          later changes them too, unless they were changed since.
+          step or due date entered here replaces the company&apos;s next step and due date, both together. Editing the latest contact that
+          set them changes them too; deleting a contact clears them unless another contact carries the same step and date. A next step
+          changed since is left alone.
         </p>
         <RecordForm
           label="Log a contact"
@@ -113,7 +114,7 @@ export default function OutreachTab({ company, idx, actions, todayIso }: TabProp
                 key={i.id}
                 entry={i}
                 company={company}
-                outbound={out}
+                others={entries.filter((e) => e.id !== i.id)}
                 fields={fields}
                 person={i.person_id ? idx.personById.get(i.person_id) : undefined}
                 actions={actions}
@@ -129,14 +130,14 @@ export default function OutreachTab({ company, idx, actions, todayIso }: TabProp
 function ContactEntry({
   entry: i,
   company,
-  outbound,
+  others,
   fields,
   person,
   actions,
 }: {
   entry: Interaction
   company: Company
-  outbound: number
+  others: Interaction[]
   fields: FieldSpec[]
   person: Person | undefined
   actions: TabProps['actions']
@@ -189,7 +190,7 @@ function ContactEntry({
             className="btn btn-sm btn-danger"
             aria-label={`Delete the ${what}`}
             onClick={() =>
-              void confirmDelete(deleteContactQuestion(what, i, company, outbound), () => actions.deleteContact(i.id), 'Contact deleted')
+              void confirmDelete(deleteContactQuestion(what, i, company, others), () => actions.deleteContact(i.id), 'Contact deleted')
             }
           >
             Delete

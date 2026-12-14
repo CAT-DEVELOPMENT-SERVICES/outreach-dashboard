@@ -465,6 +465,11 @@ export async function updateChild(db: Db, table: ChildTable, id: string, input: 
 export async function deleteChild(db: Db, table: ChildTable, id: string, actor: string): Promise<void> {
   const spec = CHILD_SCHEMAS[table]
   await writeTx(db, async (tx) => {
+    // A person delete redacts the history, as Replace does, but locks the
+    // person and their contacts before their activity rows, the other way
+    // round. Taking the people lock first, which every import holds until it
+    // ends, makes the two queue instead of deadlocking.
+    if (table === 'people') await lockTables(tx, ['people'])
     const rows = await tx.query(`delete from ${table} where id = $1 returning *`, [id])
     const gone = rows[0]
     if (!gone) throw new HttpError(404, `No ${spec.label} ${id}`)
@@ -592,6 +597,19 @@ async function followOn(tx: Db, company: Company, patch: Row, actor: string, cau
   })
 }
 
+// True when a contact of the company logged after this one carries the
+// company's next step and due date, so that contact, not this one, set them.
+async function laterContactCarries(tx: Db, company: Company, id: number): Promise<boolean> {
+  const rows = await tx.query<{ hit: boolean }>(
+    `select exists (
+       select 1 from interactions
+       where company_id = $1 and id > $2 and next_step = $3 and next_step_due is not distinct from $4
+     ) as hit`,
+    [company.id, id, company.next_step ?? '', company.next_step_due ?? null],
+  )
+  return Boolean(rows[0]?.hit)
+}
+
 async function outboundCount(tx: Db, companyId: string): Promise<number> {
   const rows = await tx.query<{ n: number }>(
     `select count(*)::int as n from interactions where company_id = $1 and direction = 'Outbound'`,
@@ -681,8 +699,14 @@ export async function updateInteraction(db: Db, id: number, input: unknown, acto
 
     // The company follows while its next step is still the one this contact
     // set; a step changed since, by hand or by a later contact, is left alone.
+    // When several contacts carry the company's pair, the latest of them set
+    // it, so editing an earlier one leaves the company alone.
     const companyPatch: Row = {}
-    if ((changed.includes('next_step') || changed.includes('next_step_due')) && sameNextStep(company, before)) {
+    if (
+      (changed.includes('next_step') || changed.includes('next_step_due')) &&
+      sameNextStep(company, before) &&
+      !(await laterContactCarries(tx, company, id))
+    ) {
       companyPatch.next_step = after.next_step
       companyPatch.next_step_due = after.next_step_due ?? null
     }
@@ -714,8 +738,13 @@ export async function deleteInteraction(db: Db, id: number, actor: string): Prom
     })
 
     // Undo what the contact did to its company while nothing else changed it:
-    // its next step, and the move to Contacted once no outbound contact is left.
-    const effects = contactDeleteEffects(gone, company, await outboundCount(tx, company.id))
+    // its next step, unless a remaining contact carries the same one, and the
+    // move to Contacted once no outbound contact is left.
+    const remaining = await tx.query<Pick<Interaction, 'direction' | 'next_step' | 'next_step_due'>>(
+      'select direction, next_step, next_step_due from interactions where company_id = $1',
+      [company.id],
+    )
+    const effects = contactDeleteEffects(gone, company, remaining)
     const companyPatch: Row = {}
     if (effects.clearsNextStep) {
       companyPatch.next_step = ''

@@ -138,6 +138,37 @@ test('outreach journey', async ({ page, browser }) => {
   await expect(page.locator('[data-stage="need_to_contact"]').getByRole('button', { name: /Epsilon Edge/ })).toBeVisible()
   await expect(page.locator('[data-stage="need_to_contact"]').getByRole('button', { name: /Delta Hyperscale/ })).toBeVisible()
 
+  // The same next step logged twice: deleting one copy keeps it, and the
+  // confirmation says so; deleting the last copy would clear it.
+  await page.locator('[data-stage="need_to_contact"]').getByRole('button', { name: /Epsilon Edge/ }).click()
+  const eps = page.getByRole('dialog', { name: /Epsilon Edge/ })
+  await eps.getByRole('tab', { name: /Outreach/ }).click()
+  const outreach = eps.getByRole('tabpanel', { name: 'Outreach' })
+  const logForm = outreach.getByRole('form', { name: 'Log a contact' })
+  for (const n of [1, 2]) {
+    await logForm.getByLabel(/^Direction/).selectOption('Inbound')
+    await logForm.getByLabel('Next step', { exact: true }).fill('Send the sample')
+    await logForm.getByLabel('Next step due', { exact: true }).fill('2026-12-30')
+    await logForm.getByRole('button', { name: 'Log contact' }).click()
+    await expect(outreach.getByText(`${n} contact${n === 1 ? '' : 's'} logged`)).toBeVisible()
+  }
+  page.once('dialog', async (d) => {
+    question = d.message()
+    await d.accept()
+  })
+  await outreach.getByRole('button', { name: /^Delete the contact of/ }).first().click()
+  await expect.poll(() => question).toMatch(/\? The count of contacts goes down by one\.$/)
+  await expect(outreach.getByText('1 contact logged')).toBeVisible()
+  page.once('dialog', async (d) => {
+    question = d.message()
+    await d.dismiss()
+  })
+  await outreach.getByRole('button', { name: /^Delete the contact of/ }).first().click()
+  await expect.poll(() => question).toContain('which this contact set, are cleared')
+  await expect(outreach.getByText('1 contact logged')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(eps).toBeHidden()
+
   // Graph renders a canvas.
   await page.getByRole('tab', { name: 'Graph' }).click()
   await expect(page.locator('canvas').first()).toBeVisible()

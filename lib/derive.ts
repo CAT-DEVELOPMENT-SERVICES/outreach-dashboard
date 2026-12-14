@@ -56,29 +56,34 @@ export function sameNextStep(
   return (c.next_step ?? '') === (i.next_step ?? '') && (c.next_step_due ?? null) === (i.next_step_due ?? null)
 }
 
+type ContactPair = Pick<Interaction, 'direction' | 'next_step' | 'next_step_due'>
+
 // What deleting a logged contact also changes on its company, as the server
-// does it (deleteInteraction in lib/repo.ts). outboundLeft counts the
-// company's outbound contacts once this one is gone.
+// does it (deleteInteraction in lib/repo.ts). remaining holds the company's
+// other contacts, those left once this one is gone. The next step is cleared
+// only while no remaining contact carries the same pair, so deleting one of two
+// identical contacts keeps it.
 export function contactDeleteEffects(
-  i: Pick<Interaction, 'direction' | 'next_step' | 'next_step_due'>,
+  i: ContactPair,
   c: Pick<Company, 'stage' | 'next_step' | 'next_step_due'>,
-  outboundLeft: number,
+  remaining: readonly ContactPair[],
 ): { clearsNextStep: boolean; backToNeedToContact: boolean } {
   return {
-    clearsNextStep: Boolean(i.next_step || i.next_step_due) && sameNextStep(c, i),
-    backToNeedToContact: i.direction === 'Outbound' && c.stage === 'contacted' && outboundLeft === 0,
+    clearsNextStep: Boolean(i.next_step || i.next_step_due) && sameNextStep(c, i) && !remaining.some((r) => sameNextStep(c, r)),
+    backToNeedToContact:
+      i.direction === 'Outbound' && c.stage === 'contacted' && !remaining.some((r) => r.direction === 'Outbound'),
   }
 }
 
 // The confirmation before deleting a logged contact: says what else changes.
-// outbound counts the company's outbound contacts, this one included.
+// others holds the company's other logged contacts.
 export function deleteContactQuestion(
   what: string,
-  i: Pick<Interaction, 'direction' | 'next_step' | 'next_step_due'>,
+  i: ContactPair,
   c: Pick<Company, 'stage' | 'next_step' | 'next_step_due'>,
-  outbound: number,
+  others: readonly ContactPair[],
 ): string {
-  const effects = contactDeleteEffects(i, c, outbound - (i.direction === 'Outbound' ? 1 : 0))
+  const effects = contactDeleteEffects(i, c, others)
   const parts = [`Delete the ${what}?`]
   if (effects.clearsNextStep) parts.push("The company's next step and due date, which this contact set, are cleared.")
   if (effects.backToNeedToContact) {

@@ -1,8 +1,8 @@
 import type { Db } from './db'
 
 // Idempotent schema. Checked once per server process: when meta already holds
-// the current SCHEMA_VERSION no DDL runs at all, so a cold start never queues
-// behind a write. Bump SCHEMA_VERSION with every change to SCHEMA_SQL, or
+// the current SCHEMA_VERSION or a newer one no DDL runs at all, so a cold start
+// never queues behind a write. Bump SCHEMA_VERSION with every change to SCHEMA_SQL, or
 // existing databases never receive it. When DDL must run, an advisory lock
 // stops two cold starts from creating the same objects at once. Calendar dates
 // are text (YYYY-MM-DD) so no time zone can shift them.
@@ -154,12 +154,21 @@ export async function storedSchemaVersion(db: Db): Promise<string | null> {
   return rows[0]?.value ?? null
 }
 
+// True when the stored version is the code's or newer. A newer one means a
+// newer build already upgraded the database, for example after an Instant
+// Rollback or with a preview deployment on the shared database; schema changes
+// are additive, so the older build runs no DDL either. Anything that is not a
+// whole number counts as out of date and is written over.
+export function schemaIsCurrent(stored: string | null): boolean {
+  return stored !== null && /^[0-9]+$/.test(stored) && Number(stored) >= Number(SCHEMA_VERSION)
+}
+
 async function applySchema(db: Db, lockTimeout: string): Promise<void> {
   await db.tx(async (tx) => {
     await tx.query(`select set_config('lock_timeout', $1, true)`, [lockTimeout])
     await tx.query('select pg_advisory_xact_lock(724501)')
     // Another cold start may have finished while this one waited.
-    if ((await storedSchemaVersion(tx)) === SCHEMA_VERSION) return
+    if (schemaIsCurrent(await storedSchemaVersion(tx))) return
     for (const statement of SCHEMA_SQL.split(';').map((s) => s.trim()).filter(Boolean)) {
       await tx.query(statement)
     }
@@ -175,7 +184,7 @@ async function applySchema(db: Db, lockTimeout: string): Promise<void> {
 }
 
 export async function ensureSchema(db: Db, opts: { lockTimeout?: string } = {}): Promise<void> {
-  if ((await storedSchemaVersion(db)) === SCHEMA_VERSION) return
+  if (schemaIsCurrent(await storedSchemaVersion(db))) return
   const lockTimeout = opts.lockTimeout ?? SCHEMA_LOCK_TIMEOUT
   try {
     await applySchema(db, lockTimeout)
