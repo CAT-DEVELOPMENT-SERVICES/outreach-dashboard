@@ -1,0 +1,221 @@
+/* Board view: one area per outreach stage, company blocks floating inside.
+   Colours come from the design tokens only; --stage is set per area and per
+   block from lib/stages (the single source of stage colours). */
+
+.board {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.help {
+  margin: 0;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+@media (max-width: 1100px) {
+  .grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 640px) {
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Stage area */
+.area {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 200px;
+  padding: 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-1);
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease,
+    box-shadow 120ms ease;
+}
+.quiet {
+  background: var(--surface-2);
+  border-style: dashed;
+  box-shadow: none;
+}
+.quiet .head {
+  opacity: 0.75;
+}
+.dropReady {
+  border-color: var(--line-strong);
+}
+.over {
+  border-color: var(--stage);
+  border-style: solid;
+  background: color-mix(in srgb, var(--stage) 7%, var(--surface));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--stage) 22%, transparent);
+}
+
+.head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-sm);
+  font-weight: 700;
+}
+.dot {
+  background: var(--stage);
+}
+.count {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.hint {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+
+.body {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.item {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.dropHint {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  min-height: 80px;
+  padding: 12px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius);
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  text-align: center;
+}
+.over .dropHint {
+  border-color: var(--stage);
+  color: var(--ink-2);
+}
+
+/* Company block */
+.block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 132px;
+  max-width: 100%;
+  padding: 7px 10px 7px 9px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--stage);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  box-shadow: var(--shadow-1);
+  cursor: grab;
+  touch-action: manipulation;
+  transition:
+    transform 120ms ease,
+    box-shadow 120ms ease;
+}
+.block:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-2);
+}
+.block:focus-visible {
+  outline: none;
+  box-shadow: var(--focus), var(--shadow-1);
+}
+.ghost,
+.ghost:hover {
+  opacity: 0.4;
+  transform: none;
+  box-shadow: none;
+  border-style: dashed;
+}
+.overlay {
+  width: 100%;
+  height: 100%;
+  cursor: grabbing;
+  box-shadow: var(--shadow-drag);
+  transform: rotate(-1deg);
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-sm);
+  font-weight: 700;
+}
+.owner {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+.sep {
+  color: var(--line-strong);
+}

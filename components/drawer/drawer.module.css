@@ -48,7 +48,7 @@
 .count {
   display: inline-block;
   min-width: 18px;
-  margin-left: 6px;
+  margin-left: 2px;
   padding: 0 5px;
   border-radius: 999px;
   background: var(--surface-2);
@@ -244,6 +244,11 @@ textarea.inputInvalid {
 }
 
 /* History */
+.history {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
 .historyItem {
   display: flex;
   align-items: baseline;

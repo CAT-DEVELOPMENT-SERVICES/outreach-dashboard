@@ -1,0 +1,104 @@
+/* List view: companies as a sortable table. Colours come from the design
+   tokens only. */
+
+.wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.scroll {
+  overflow-x: auto;
+}
+
+.table {
+  min-width: 1100px;
+}
+
+.sortBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.sortBtn:hover {
+  color: var(--ink);
+}
+.sortActive {
+  color: var(--ink);
+}
+.arrow {
+  font-size: 9px;
+}
+
+.row {
+  cursor: pointer;
+}
+
+.nameBtn {
+  display: block;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.nameBtn:hover {
+  text-decoration: underline;
+}
+
+.company {
+  min-width: 180px;
+}
+.nextStep {
+  min-width: 200px;
+  max-width: 320px;
+  overflow-wrap: anywhere;
+}
+.markets {
+  min-width: 140px;
+  max-width: 240px;
+}
+.nowrap {
+  white-space: nowrap;
+}
+
+.overdue {
+  color: var(--danger);
+  font-weight: 600;
+}
+.soon {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.cellStack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}

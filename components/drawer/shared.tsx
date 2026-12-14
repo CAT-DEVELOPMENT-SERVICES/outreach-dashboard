@@ -47,6 +47,10 @@ export function changedFields(initial: Record<string, string>, next: Record<stri
   return out
 }
 
+export function trimAll(v: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(v).map(([k, val]) => [k, val.trim()]))
+}
+
 export function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`
 }

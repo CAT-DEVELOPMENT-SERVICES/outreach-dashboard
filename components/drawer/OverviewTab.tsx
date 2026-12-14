@@ -53,10 +53,10 @@ export default function OverviewTab({ company, actions, todayIso }: TabProps) {
 
   return (
     <div className="stack">
-      <section className="card" aria-labelledby={`${company.id}-outreach`}>
+      <section className="card" aria-labelledby={`drawer-${company.id}-outreach`}>
         <div className={styles.cardPad}>
           <div className={styles.cardHead}>
-            <h3 id={`${company.id}-outreach`}>Outreach</h3>
+            <h3 id={`drawer-${company.id}-outreach`}>Outreach</h3>
             {overdue && dueIn !== null ? (
               <span className="badge badge-danger">Overdue by {plural(dueIn, 'day')}</span>
             ) : dueSoon && dueIn !== null ? (
@@ -72,7 +72,7 @@ export default function OverviewTab({ company, actions, todayIso }: TabProps) {
               inputClassName={overdue ? styles.inputOverdue : undefined}
               hint={
                 overdue ? (
-                  <span className={styles.overdueText}>Overdue since {formatDate(company.next_step_due)}</span>
+                  <span className={styles.overdueText}>Overdue: was due {formatDate(company.next_step_due)}</span>
                 ) : (
                   'Clear the date to remove it.'
                 )
@@ -85,7 +85,8 @@ export default function OverviewTab({ company, actions, todayIso }: TabProps) {
       </section>
 
       <div className={styles.summary}>
-        <strong>{plural(company.contacts_count, 'contact')} logged</strong> ({company.outbound_count} out, {company.inbound_count} in).
+        <strong>{plural(company.contacts_count ?? 0, 'contact')} logged</strong> ({company.outbound_count ?? 0} out,{' '}
+        {company.inbound_count ?? 0} in).
         {' '}Last contact:{' '}
         {company.last_contact ? (
           <>
@@ -98,10 +99,10 @@ export default function OverviewTab({ company, actions, todayIso }: TabProps) {
         <span title={company.updated_at}>{timeAgo(company.updated_at)}</span>.
       </div>
 
-      <section className="card" aria-labelledby={`${company.id}-research`}>
+      <section className="card" aria-labelledby={`drawer-${company.id}-research`}>
         <div className={styles.cardPad}>
           <div className={styles.cardHead}>
-            <h3 id={`${company.id}-research`}>Research</h3>
+            <h3 id={`drawer-${company.id}-research`}>Research</h3>
             {!editing && (
               <button type="button" className="btn btn-sm" onClick={() => setEditing(true)}>
                 Edit

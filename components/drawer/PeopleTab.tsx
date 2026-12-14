@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { ROLE_GROUPS } from '@/lib/stages'
 import type { Person } from '@/lib/types'
 import { SourceLink, Value } from '../ui'
-import { BlurField, RecordForm, SectionHead, ShowMore, changedFields, plural, useConfirmDelete, useRun } from './shared'
+import { BlurField, RecordForm, SectionHead, ShowMore, changedFields, trimAll, plural, useConfirmDelete, useRun } from './shared'
 import type { FieldSpec } from './shared'
 import type { TabProps } from './types'
 import styles from './drawer.module.css'
@@ -66,8 +66,8 @@ export default function PeopleTab({ company, idx, actions }: TabProps) {
 
   return (
     <div>
-      <section className={styles.section} aria-labelledby={`${company.id}-reach`}>
-        <h3 id={`${company.id}-reach`}>How to reach the organisation</h3>
+      <section className={styles.section} aria-labelledby={`drawer-${company.id}-reach`}>
+        <h3 id={`drawer-${company.id}-reach`}>How to reach the organisation</h3>
         <div className="row-wrap small">
           <span className="muted">Website:</span>
           <SourceLink url={company.website} missing="website not public" />
@@ -91,8 +91,8 @@ export default function PeopleTab({ company, idx, actions }: TabProps) {
         </p>
       </section>
 
-      <section className={styles.section} aria-labelledby={`${company.id}-people`}>
-        <SectionHead id={`${company.id}-people`} title="People" count={people.length}>
+      <section className={styles.section} aria-labelledby={`drawer-${company.id}-people`}>
+        <SectionHead id={`drawer-${company.id}-people`} title="People" count={people.length}>
           {!adding && (
             <button type="button" className="btn btn-sm" onClick={() => setAdding(true)}>
               Add person
@@ -107,6 +107,7 @@ export default function PeopleTab({ company, idx, actions }: TabProps) {
             initial={EMPTY_PERSON}
             submitLabel="Add person"
             autoFocus
+            note="Professional role only. Personal email addresses, phone numbers and profile links are not stored."
             onCancel={() => setAdding(false)}
             onSubmit={async (v) => {
               const r = await run(
@@ -142,11 +143,6 @@ export default function PeopleTab({ company, idx, actions }: TabProps) {
   )
 }
 
-function trimAll(v: Record<string, string>): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const [k, val] of Object.entries(v)) out[k] = val.trim()
-  return out
-}
 
 function PersonItem({ person: p, contacts, actions }: { person: Person; contacts: number; actions: TabProps['actions'] }) {
   const run = useRun()
@@ -251,7 +247,7 @@ function PersonItem({ person: p, contacts, actions }: { person: Person; contacts
           <span className="spacer" />
           <label className={styles.checkRow}>
             <input type="checkbox" checked={checked} onChange={(e) => void toggle(e.target.checked)} />
-            Title re-checked
+            Title re-checked<span className="sr-only"> for {p.name}</span>
           </label>
         </div>
       </div>

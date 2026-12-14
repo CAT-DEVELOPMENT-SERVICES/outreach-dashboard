@@ -1,0 +1,185 @@
+/* Graph view: a toolbar and legend above a dark canvas. Colours come from the
+   design tokens; the canvas and legend swatches take theirs from lib/graph and
+   lib/stages (the same values the canvas draws with). */
+
+.graph {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.toggles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+}
+.toggle:hover {
+  background: var(--surface-2);
+}
+.toggle:has(input:checked) {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.toggle input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.summary {
+  font-size: var(--fs-sm);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.legend {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  font-size: var(--fs-xs);
+  color: var(--ink-2);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.legendRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+.legendTitle {
+  min-width: 64px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.legendList {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.legendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+/* Swatches sit on a small navy chip so they look as they do on the canvas. */
+.chip {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: var(--navy);
+  flex: none;
+}
+.swatchCircle {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+.swatchHub {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid var(--surface);
+}
+.swatchCompany {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--muted);
+  border: 1px solid var(--line-strong);
+}
+.swatchSmall {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+.swatchSquare {
+  width: 8px;
+  height: 8px;
+}
+.swatchDiamond {
+  width: 8px;
+  height: 8px;
+  transform: rotate(45deg);
+}
+.swatchLines {
+  display: inline-flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  width: 22px;
+  height: 18px;
+  padding: 0 3px;
+  border-radius: 5px;
+  background: var(--navy);
+}
+.swatchLines span {
+  display: block;
+  border-radius: 2px;
+}
+
+.canvasWrap {
+  position: relative;
+  height: calc(100vh - 300px);
+  min-height: 480px;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  background: var(--navy);
+  box-shadow: var(--shadow-1);
+}
+
+.overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  text-align: center;
+  color: var(--accent-ink);
+  font-size: var(--fs-sm);
+  opacity: 0.85;
+}
+
+.note {
+  margin: 0;
+}
