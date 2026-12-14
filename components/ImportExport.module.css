@@ -1,11 +1,5 @@
 /* Import and export page. Colours come from the tokens in app/globals.css. */
 
-.pageName {
-  font-size: var(--fs-sm);
-  opacity: 0.75;
-  white-space: nowrap;
-}
-
 .column {
   width: 100%;
   max-width: 820px;
