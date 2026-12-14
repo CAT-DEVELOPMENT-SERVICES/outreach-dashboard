@@ -58,4 +58,11 @@ export const POWER_BASES = [
   'several bases (see note)',
   'not public',
 ] as const
-export const ROLE_GROUPS = ['Executive', 'Development', 'Regional', 'Board', 'Other'] as const
+// Role groups as used in the research tracker.
+export const ROLE_GROUPS = [
+  'Executive',
+  'Development, land and construction',
+  'Regional and country leadership',
+  'Board and other directors',
+  'Other',
+] as const

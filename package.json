@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "playwright test --trace off",
-    "seed:check": "node scripts/check-seed.mjs"
+    "check:seed": "vitest run tests/seed.test.ts"
   },
   "engines": {
     "node": ">=20.9"

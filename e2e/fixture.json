@@ -1,0 +1,26 @@
+{
+  "format": "cat-outreach-dashboard",
+  "version": 1,
+  "source": "Synthetic test data: fictional companies and people",
+  "companies": [
+    { "id": "C001", "name": "Alpha Data Centres", "status": "Not contacted", "segment": "Developer", "markets": "Paris; Thames Valley", "hq_city": "Paris", "hq_country": "France", "website": "https://alpha.example", "fit_notes": "Fictional test company." },
+    { "id": "C002", "name": "Beta Campus", "status": "Not contacted", "segment": "Hyperscale campus developer", "markets": "Paris", "hq_city": "London", "hq_country": "United Kingdom" },
+    { "id": "C003", "name": "Gamma Edge", "status": "Not contacted", "segment": "Edge operator", "markets": "Stockholm" }
+  ],
+  "people": [
+    { "id": "P001", "company_id": "C001", "name": "Test Person One", "title": "Chief Executive Officer", "office": "Paris", "role_group": "Executive", "source_url": "https://alpha.example/team", "seen": "2026-12-14" },
+    { "id": "P002", "company_id": "C001", "name": "Test Person Two", "title": "Head of Development", "office": "Paris", "role_group": "Development, land and construction" },
+    { "id": "P003", "company_id": "C002", "name": "Test Person Three", "title": "Chief Financial Officer", "role_group": "Executive" }
+  ],
+  "projects": [
+    { "id": "J001", "company_id": "C001", "type": "Completed", "name": "Alpha PAR1", "city": "Paris", "country": "France", "capacity": "12", "power_basis": "IT MW", "status": "operating", "year": "2021", "evidence": "company source", "source_url": "https://alpha.example/par1" },
+    { "id": "J002", "company_id": "C001", "type": "Pipeline", "name": "Alpha PAR2", "city": "Paris", "country": "France", "capacity": "not public", "power_basis": "not public", "status": "permitted", "year": "2028" }
+  ],
+  "software": [
+    { "id": "S001", "company_id": "C001", "tool": "Example DCIM", "category": "DCIM", "evidence": "Job advert", "source_url": "https://alpha.example/jobs" }
+  ],
+  "sources": [
+    { "id": "R001", "company_id": "C001", "title": "Alpha annual report", "publisher": "Alpha", "date": "2026-03-01", "type": "company site", "url": "https://alpha.example/ar" }
+  ],
+  "interactions": []
+}
