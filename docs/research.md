@@ -34,6 +34,7 @@ Collect evidenced facts for the internal outreach dashboard of Cat Development, 
 ## Rules (strict)
 - Public web only. Never log in, register, pay or pass a CAPTCHA. Skip LinkedIn, ZoomInfo, Apollo, RocketReach, Crunchbase Pro, Lusha and similar.
 - NEVER record personal contact details: no email addresses, no phone numbers, no personal social media URLs, no home addresses or home towns, no photos, ages or birth dates. Names, titles and company office city only.
+- Do not cite X, Twitter, Facebook or Instagram pages, not even the company's own: the import refuses every link to them. Cite the company's site or a press release instead.
 - Companies and public bodies only. If a "company" turns out to be a private individual trading in their own name, do not research the person: return the company with a gap note.
 - Never invent anything. If a fact is not found, write "not public". Do not guess capacities; never convert or mix IT MW, facility MW and MVA. Copy the basis the source uses; if the source just says "MW" record "MW (basis not stated)".
 - Primary sources first (company site, annual report, regulator or registry). Press only for leads and dates, and say so in source_type.
