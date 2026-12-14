@@ -171,6 +171,29 @@ describe('companies', () => {
     await expect(updateCompany(db, 'C001', { notes: 'call +44 20 7946 0000' }, 'A')).rejects.toThrow(/phone/)
   })
 
+  it('refuses a person whose contact details are disguised or in a Sales Navigator link', async () => {
+    const person = { company_id: 'C001', name: 'Disguised Person' }
+    // Non-breaking hyphens (U+2011) and a zero-width space (U+200B) read as typed.
+    await expect(
+      createChild(db, 'people', { ...person, title: 'Mobile +33 6\u201112\u201134\u201156\u201178' }, 'A'),
+    ).rejects.toThrow(/title: a phone number/)
+    await expect(createChild(db, 'people', { ...person, evidence: 'jane.doe\u200B@example.com' }, 'A')).rejects.toThrow(
+      /evidence: a personal email address/,
+    )
+    await expect(
+      createChild(db, 'people', { ...person, source_url: 'https://www.linkedin.com/sales/lead/ACwAAA1BcDe,NAME_SEARCH,xyz' }, 'A'),
+    ).rejects.toThrow(/source_url: a personal profile link/)
+    await expect(
+      createChild(db, 'people', { ...person, evidence: 'https://api.whatsapp.com/send?phone=33612345678' }, 'A'),
+    ).rejects.toThrow(/evidence: a personal profile link/)
+    await expect(createChild(db, 'people', { ...person, evidence: 'Tel: 2125550199' }, 'A')).rejects.toThrow(/evidence: a phone number/)
+    await expect(createChild(db, 'people', { ...person, evidence: 'max.mustermann(at)firma(punkt)de' }, 'A')).rejects.toThrow(
+      /evidence: a personal email address/,
+    )
+    const rows = await db.query<{ n: number }>("select count(*)::int as n from people where name = 'Disguised Person'")
+    expect(rows[0].n).toBe(0)
+  })
+
   it('creates companies with the next free id and refuses duplicates by name', async () => {
     const c = await createCompany(db, { name: 'Gamma Infra', segment: 'Developer' }, 'A')
     expect(c.id).toBe('C003')

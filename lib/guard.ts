@@ -6,19 +6,24 @@
 //
 // Every value is checked as it reads, not as it is encoded: NFKC first, so
 // fullwidth and other compatibility forms count as their plain characters ('＠'
-// is '@', '＋' is '+', '０６' is '06'), then percent escapes decoded ('%40' is
-// '@', '%2F' is '/'), so a redirect link that wraps a profile link is seen too.
+// is '@', '＋' is '+', '０６' is '06'); invisible characters (zero-width spaces
+// and joiners, the soft hyphen, direction marks) dropped; every dash and the
+// minus sign read as '-' (a non-breaking hyphen, U+2011, in 06-12-34); then
+// percent escapes decoded ('%40' is '@', '%2F' is '/'), so a redirect link that
+// wraps a profile link is seen too.
 
 // A plain address, in any script. Each pattern starts only at the start of a
 // word (the lookbehind), which also keeps long values quick to check.
 const EMAIL = /(?<![\p{L}\p{N}._%+'-])[\p{L}\p{N}._%+'-]+@[\p{L}\p{N}.-]+\.\p{L}{2,}/gu
 
 // An address written to slip past scrapers: jane(at)example.com,
-// jane [at] example [dot] com, jane @ example.com.
-const DOT_WORD = String.raw`\s*[(\[{<]\s*(?:dot|\.)\s*[)\]}>]\s*|\s+dot\s+`
+// jane [at] example [dot] com, jane @ example.com, and the German and French
+// forms max(at)firma(punkt)de, jean(arobase)societe[point]fr, jane[@]example.com.
+// Punkt, point and arobase count only in brackets, so prose is not caught.
+const DOT_WORD = String.raw`\s*[(\[{<]\s*(?:dot|punkt|point|\.)\s*[)\]}>]\s*|\s+dot\s+`
 const DOMAIN = String.raw`(?:[\p{L}\p{N}-]+(?:\.|${DOT_WORD}))+\p{L}{2,}(?![\p{L}\p{N}])`
 const MARKED_AT = new RegExp(
-  String.raw`(?<![\p{L}\p{N}._%+'-])([\p{L}\p{N}._%+'-]+)(?:\s*[(\[{<]\s*at\s*[)\]}>]\s*|\s+@\s*|\s*@\s+)(${DOMAIN})`,
+  String.raw`(?<![\p{L}\p{N}._%+'-])([\p{L}\p{N}._%+'-]+)(?:\s*[(\[{<]\s*(?:at|arobase|@)\s*[)\]}>]\s*|\s+@\s*|\s*@\s+)(${DOMAIN})`,
   'giu',
 )
 // With a plain ' at ' it is an address only when the word before looks like one
@@ -30,19 +35,29 @@ const SPACED_AT = new RegExp(
   'giu',
 )
 
-// Links to a person's own page. LinkedIn company and showcase pages are fine.
-// On X, Twitter, Facebook and Instagram a company's account cannot be told
-// from a person's, so every account link there is refused. Group 1 names the
-// kind of link in the message.
+// Links to a person's own page. LinkedIn company and showcase pages are fine;
+// Sales Navigator and Recruiter links to a person are not. Every WhatsApp and
+// Telegram chat link is refused. On X, Twitter, Facebook, Instagram, TikTok,
+// Threads, Bluesky, Medium, YouTube and about.me a company's account cannot be
+// told from a person's, so every account link there is refused. Group 1 names
+// the kind of link in the message.
 const PROFILE: RegExp[] = [
-  /(linkedin\.com\/(?:mwlite\/)?(?:in|pub|profile)\/)/i,
+  /(linkedin\.com\/(?:mwlite\/)?(?:in|pub|profile|sales\/(?:lead|people))\/)/i,
+  /(linkedin\.com\/(?:talent|recruiter)\/)\S*?profile\//i,
   /(?<![\w-])(lnkd\.in\/)\S/i,
   /(xing\.com\/profile\/)/i,
   /(?<![\w-])(wa\.me\/)\S/i,
-  /(?<![\w-])(t\.me\/)[\w+]/i,
+  /(?<![\w-])((?:(?:api|web|www)\.)?whatsapp\.com\/send)/i,
+  /(?<![\w-])(whatsapp:\/\/send)/i,
+  /(?<![\w-])((?:t|telegram)\.me\/|telegram\.dog\/)[\w+]/i,
+  /(?<![\w-])(tg:\/\/resolve)/i,
   /(?<![\w-])((?:x|twitter)\.com\/)[\w@]/i,
   /(?<![\w-])((?:facebook|fb)\.com\/)[\w.@-]/i,
   /(?<![\w-])(instagram\.com\/)[\w.]/i,
+  /(?<![\w-])((?:tiktok\.com|medium\.com|threads\.(?:net|com))\/@)[\w.-]/i,
+  /(?<![\w-])(youtube\.com\/(?:@|c\/|user\/|channel\/))[\w.-]/i,
+  /(?<![\w-])(bsky\.app\/profile\/)\S/i,
+  /(?<![\w-])(about\.me\/)[\w.-]/i,
 ]
 
 // A run of digits with common separators, 9 to 15 digits, starting the way
@@ -51,8 +66,15 @@ const PROFILE: RegExp[] = [
 // numbers do not start that way. A run starting 000 is never a phone number (no
 // country code starts with 0) but is how French ICPE installation numbers are
 // written, so it is not flagged.
-const PHONE_LABEL = String.raw`(?<!\p{L})(?:tel|tél|tele|telefon|telephone|téléphone|phone|fon|mob|mobile|portable|cell|gsm|fax|ph|tlf|tfn)`
+const PHONE_LABEL = String.raw`(?<!\p{L})(?:tel|tél|tele|telefon|telephone|téléphone|telemovel|telemóvel|phone|fon|mob|mobil|mobile|portable|handy|cell|gsm|fax|ph|tlf|tfn)`
 const LEADING = new RegExp(String.raw`(?:\+|\(0|(?=0)(?:(?<![\p{L}\p{N}_])|(?<=${PHONE_LABEL}[.:]?))0)[\d\s().\/-]{7,}\d`, 'giu')
+// After a phone label a run of 9 to 15 digits is a number whatever its first
+// digit: Tel: 2125550199, Phone no. 33612345678, Mobile 447700900123.
+// Group 1 is the number.
+const LABELLED = new RegExp(
+  String.raw`${PHONE_LABEL}\.?(?:[\s.-]*(?:number|no|nr|num)\.?)?\s*(?:[:.]\s*)?(\d[\d\s().\/-]{7,}\d)`,
+  'giu',
+)
 // North American numbers: (212) 555-0199, 212-555-0199, 212.555.0199.
 const NANP = /(?<![\p{N}.,])(?:\(\d{3}\) ?\d{3}[-. ]|\d{3}([-. ])\d{3}\1)\d{4}(?!\p{N}|[.,]\p{N})/gu
 // International numbers written without the plus: 44 20 7946 0958,
@@ -66,7 +88,7 @@ const INTL = /(?<![\p{N}.,+\-\/])[1-9]\d{0,2}([-. ])\d{1,4}(?:\1\d{1,4})+(?!\p{N
 const REGISTER_BEFORE =
   /\b(?:siret|siren|rcs|tva|vat|kvk|hrb|hra|cvr|iva|nif|nipc|uid|cro|abn|ein|duns|lei|bce|kbo|orgnr|org\.?\s?nr|organisationsnummer|company\s+(?:no|number)|registration\s+(?:no|number)|registered\s+number)\b[\s.:°n#-]*(?:[a-z]{2}[\s-]?)?$/i
 const UNIT_AFTER =
-  /^\s*(?:mw|mwe|mwit|kw|kwe|gw|mva|kva|kv|mwh|gwh|twh|m2|m3|sqm|sq\.?\s?(?:ft|m)|ft2|ha|hectares?|acres?|%|eur|€|usd|\$|gbp|£)(?!\p{L})/iu
+  /^\s*(?:mw|mwe|mwit|kw|kwe|gw|mva|kva|kv|mwh|gwh|twh|m2|m3|sqm|sq\.?\s?(?:ft|m)|ft2|ha|hectares?|acres?|[kmg]?hz|%|eur|€|usd|\$|gbp|£)(?!\p{L})/iu
 
 const ROLE_LOCAL =
   /^(info|information|contact|contacts|contactus|hello|hi|enquiries|enquiry|inquiries|inquiry|sales|press|presse|media|pr|news|marketing|communication|communications|comms|ir|investor|investors|investorrelations|partnerships|partnership|partners|bd|business|commercial|office|reception|accueil|admin|support|service|services|helpdesk|datacenter|datacenters|datacentre|datacentres|leasing|lettings|realestate|property|properties|development|developments|projects|team|general|mail|kontakt|anfrage|vertrieb|contato|geral|hej|post)([._+-].*)?$/i
@@ -75,17 +97,28 @@ export interface GuardOptions {
   allowPhone?: boolean
 }
 
-// The text as the guard reads it: NFKC, then percent escapes decoded (a few
-// rounds, for links encoded twice). A run of escapes that is not valid UTF-8
-// keeps its non-ASCII escapes as written.
+// The text as the guard reads it: as displayed (see visible), then percent
+// escapes decoded (a few rounds, for links encoded twice). A run of escapes that
+// is not valid UTF-8 keeps its non-ASCII escapes as written.
 export function normalise(text: string): string {
-  let s = text.normalize('NFKC')
+  let s = visible(text)
   for (let round = 0; round < 3; round++) {
-    const next = decodePercent(s).normalize('NFKC')
+    const next = visible(decodePercent(s))
     if (next === s) break
     s = next
   }
   return s
+}
+
+// NFKC, without invisible characters (Unicode's default-ignorable code points:
+// zero-width spaces and joiners, the soft hyphen, word joiner, direction marks,
+// variation selectors), with every dash and the minus sign as '-'. Invisible
+// characters are dropped before NFKC, so that it can compose what they kept
+// apart, and again after it, since it can produce one.
+const INVISIBLE = /\p{Default_Ignorable_Code_Point}/gu
+const DASH = /[\p{Pd}\u2212]/gu
+function visible(s: string): string {
+  return s.replace(INVISIBLE, '').normalize('NFKC').replace(INVISIBLE, '').replace(DASH, '-')
 }
 
 function decodePercent(s: string): string {
@@ -126,7 +159,7 @@ export function findPersonalData(text: string, opts: GuardOptions = {}): string[
   if (!opts.allowPhone) {
     // Long numeric ids inside links are not phone numbers. Links are cut out
     // before percent escapes are decoded, so an escaped space cannot split one.
-    const raw = text.normalize('NFKC').replace(/\b(?:https?:\/\/|www\.)\S+/gi, ' ')
+    const raw = visible(text).replace(/\b(?:https?:\/\/|www\.)\S+/gi, ' ')
     for (const p of findPhones(normalise(raw))) issues.push(`a phone number (${mask(p)})`)
   }
   return issues
@@ -144,12 +177,15 @@ function findPhones(text: string): string[] {
   const exempt = (index: number, s: string) =>
     !s.startsWith('+') && (REGISTER_BEFORE.test(text.slice(Math.max(0, index - 40), index)) || UNIT_AFTER.test(text.slice(index + s.length)))
 
-  for (const m of [...work.matchAll(LEADING)]) {
-    const digits = m[0].replace(/\D/g, '')
-    if (!m[0].startsWith('+') && digits.startsWith('000')) continue
-    if (digits.length < 9 || digits.length > 15 || exempt(m.index, m[0])) continue
-    take(m.index, m[0])
+  const takeRun = (index: number, run: string) => {
+    for (const [at, s] of numberParts(run, index)) {
+      if (!s.startsWith('+') && s.replace(/\D/g, '').startsWith('000')) continue
+      if (!exempt(at, s)) take(at, s)
+    }
   }
+
+  for (const m of [...work.matchAll(LEADING)]) takeRun(m.index, m[0])
+  for (const m of [...work.matchAll(LABELLED)]) takeRun(m.index + m[0].length - m[1].length, m[1])
   for (const m of [...work.matchAll(NANP)]) {
     if (exempt(m.index, m[0])) continue
     take(m.index, m[0])
@@ -169,6 +205,28 @@ function findPhones(text: string): string[] {
     take(m.index, m[0])
   }
   return found
+}
+
+// The numbers in a run of digits, each with its position: the run itself when
+// it has 9 to 15 digits. A longer run may be two numbers written together
+// (01 23 45 67 89 / 06 12 34 56 78, 0612345678-0612345679), so it is split at
+// each slash or spaced dash, or failing those at each dash, and each part is
+// checked the same way. Two numbers joined by a single space are not split:
+// they cannot be told from a list of codes (01 02 03 04 05 06 07 08 09 10).
+function numberParts(run: string, at: number): [number, string][] {
+  const digits = run.replace(/\D/g, '').length
+  if (digits < 9) return []
+  if (digits <= 15) return [[at, run]]
+  let breaks = [...run.matchAll(/\s*\/\s*|\s+-\s+/g)]
+  if (!breaks.length) breaks = [...run.matchAll(/-/g)]
+  if (!breaks.length) return []
+  const parts: [number, string][] = []
+  let from = 0
+  for (const b of breaks) {
+    parts.push(...numberParts(run.slice(from, b.index), at + from))
+    from = b.index + b[0].length
+  }
+  return [...parts, ...numberParts(run.slice(from), at + from)]
 }
 
 function mask(s: string): string {
