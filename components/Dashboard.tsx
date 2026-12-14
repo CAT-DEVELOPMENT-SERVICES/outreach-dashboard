@@ -155,7 +155,7 @@ function Dashboard() {
           Live
         </span>
         <button className="btn" onClick={() => setAdding(true)}>
-          Add company
+          Add developer
         </button>
         <a className="btn" href="/import">
           Import / export

@@ -80,6 +80,8 @@ TEST_DATABASE_URL=postgres://user@localhost:5432/postgres npm test
 SEED_FILE=/path/to/outreach-seed.json npm run check:seed
 ```
 
+(checks a seed or backup file without committing it; to add research files on top and write one combined starting file, add `RESEARCH_FILES=a.json,b.json SEED_OUT=/path/to/combined.json`, keeping every path outside the repository)
+
 ```bash
 npm run test:e2e
 ```

@@ -769,6 +769,8 @@ export interface ResearchImportResult {
   companies: { created: string[]; matched: string[] }
   added: { people: number; projects: number; software: number; sources: number }
   skipped_duplicates: number
+  // Rows with no name, title or tool: reported, never added.
+  skipped_unnamed: number
 }
 
 // Adds companies from a research file (docs/research.md). A company already on
@@ -805,6 +807,7 @@ export async function importResearch(db: Db, input: unknown, actor: string): Pro
       companies: { created: [], matched: [] },
       added: { people: 0, projects: 0, software: 0, sources: 0 },
       skipped_duplicates: 0,
+      skipped_unnamed: 0,
     }
     const existing = await tx.query<{ id: string; name: string; website: string }>('select id, name, website from companies')
     const byName = new Map(existing.map((c) => [companyKey(c.name), c.id]))
@@ -854,7 +857,11 @@ export async function importResearch(db: Db, input: unknown, actor: string): Pro
 
       for (const l of c.leadership) {
         const k = plainKey(l.name)
-        if (!k || have.people.has(k)) {
+        if (!k) {
+          result.skipped_unnamed++
+          continue
+        }
+        if (have.people.has(k)) {
           result.skipped_duplicates++
           continue
         }
@@ -875,7 +882,11 @@ export async function importResearch(db: Db, input: unknown, actor: string): Pro
       ]
       for (const p of projects) {
         const k = plainKey(p.project)
-        if (!k || have.projects.has(k)) {
+        if (!k) {
+          result.skipped_unnamed++
+          continue
+        }
+        if (have.projects.has(k)) {
           result.skipped_duplicates++
           continue
         }
@@ -911,7 +922,11 @@ export async function importResearch(db: Db, input: unknown, actor: string): Pro
 
       for (const t of c.software) {
         const k = plainKey(t.tool)
-        if (!k || have.software.has(k)) {
+        if (!k) {
+          result.skipped_unnamed++
+          continue
+        }
+        if (have.software.has(k)) {
           result.skipped_duplicates++
           continue
         }
@@ -927,7 +942,11 @@ export async function importResearch(db: Db, input: unknown, actor: string): Pro
 
       for (const src of c.sources) {
         const url = (src.url ?? '').trim()
-        if ((!url && !src.title) || (url && have.sources.has(url))) {
+        if (!url && !src.title) {
+          result.skipped_unnamed++
+          continue
+        }
+        if (url && have.sources.has(url)) {
           result.skipped_duplicates++
           continue
         }

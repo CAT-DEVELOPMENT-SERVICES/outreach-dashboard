@@ -83,6 +83,18 @@ describe('research files', () => {
     expect(byHost.companies.matched).toEqual(['C003'])
   })
 
+  it('reports rows with no name instead of adding or hiding them', async () => {
+    const r = await importResearch(
+      db,
+      [{ ...newDeveloper, leadership: [{ name: '', title: 'CEO' }], completed: [{ project: '', city: 'Lyon' }], software: [], sources: [{ url: '', title: '' }] }],
+      'Researcher',
+    )
+    expect(r.added.people).toBe(0)
+    expect(r.added.projects).toBe(1)
+    expect(r.skipped_unnamed).toBe(3)
+    expect(r.skipped_duplicates).toBe(0)
+  })
+
   it('keeps the team’s stage and notes on a known company', async () => {
     await importResearch(db, [{ ...newDeveloper, company: 'Alpha Data Centres', website: '' }], 'Researcher')
     const s = await getState(db)
