@@ -146,7 +146,7 @@ export function checkDashboardFile(text: string, name: string): CheckedFile {
   }
 }
 
-function resultRows(r: ImportResult): { key: string; label: string; inserted: number; updated: number }[] {
+function resultRows(r: ImportResult): { key: string; label: string; inserted: number; updated: number; unchanged: number }[] {
   const counts = r.counts ?? {}
   const known = TABLES.filter((t) => counts[t.key]).map((t) => ({ key: t.key, label: t.label, ...counts[t.key] }))
   const other = Object.keys(counts)
@@ -159,7 +159,7 @@ const MODES: { id: Mode; title: string; desc: string }[] = [
   {
     id: 'merge',
     title: 'Merge research (recommended)',
-    desc: 'Adds new companies and people and refreshes research fields from the file. Keeps every stage, owner, next step, note, title check and logged contact the team has entered. Logged contacts in the file are not imported.',
+    desc: 'Adds the rows the dashboard lacks and updates research fields the file gives a value for. A blank or missing value never clears one here; website and contact route are only filled where empty. Keeps every stage, owner, next step, note, title check and logged contact. If an id in the file belongs to a different company or person here, nothing is imported. Logged contacts in the file are not imported.',
   },
   {
     id: 'replace',
@@ -510,7 +510,7 @@ export default function ImportExport() {
                 <h3>Import finished: {result.mode === 'replace' ? 'all data replaced from the file' : 'research merged'}</h3>
                 {rows.length > 0 ? (
                   <table className={`table ${styles.compact}`}>
-                    <caption className="sr-only">Rows inserted and updated per table</caption>
+                    <caption className="sr-only">Rows inserted, updated and left unchanged per table</caption>
                     <thead>
                       <tr>
                         <th scope="col">Table</th>
@@ -520,6 +520,11 @@ export default function ImportExport() {
                         <th scope="col" className={styles.num}>
                           Updated
                         </th>
+                        {result.mode === 'merge' && (
+                          <th scope="col" className={styles.num}>
+                            Unchanged
+                          </th>
+                        )}
                       </tr>
                     </thead>
                     <tbody>
@@ -528,6 +533,7 @@ export default function ImportExport() {
                           <th scope="row">{r.label}</th>
                           <td className={styles.num}>{n(r.inserted)}</td>
                           <td className={styles.num}>{n(r.updated)}</td>
+                          {result.mode === 'merge' && <td className={styles.num}>{n(r.unchanged ?? 0)}</td>}
                         </tr>
                       ))}
                     </tbody>

@@ -160,3 +160,57 @@ export function hostKey(url: string | undefined): string {
     return ''
   }
 }
+
+export interface CompanyRef {
+  id: string
+  name: string
+  website: string
+}
+
+// The name part of "the same developer": companyKey, or the plain key for a
+// name made only of legal words (such as "Group"), so it still matches itself.
+function nameKey(name: string): string {
+  return companyKey(name) || plainKey(name)
+}
+
+// One rule for "the same developer", shared by Add developer, research files
+// and Merge: the same name by companyKey, or a website on the same host. An
+// empty key never matches.
+export function sameCompany(a: { name: string; website?: string }, b: { name: string; website?: string }): boolean {
+  const ka = nameKey(a.name)
+  if (ka && ka === nameKey(b.name)) return true
+  const ha = hostKey(a.website)
+  return Boolean(ha && ha === hostKey(b.website))
+}
+
+export interface CompanyMatch {
+  company: CompanyRef
+  by: 'name' | 'website'
+}
+
+// Finds a known developer by the rule above. The first company added under a
+// key keeps it, so loading rows in id order makes the oldest company win.
+export class CompanyMatcher {
+  private byName = new Map<string, CompanyRef>()
+  private byHost = new Map<string, CompanyRef>()
+
+  constructor(rows: CompanyRef[] = []) {
+    for (const r of rows) this.add(r)
+  }
+
+  add(r: CompanyRef): void {
+    const k = nameKey(r.name)
+    if (k && !this.byName.has(k)) this.byName.set(k, r)
+    const h = hostKey(r.website)
+    if (h && !this.byHost.has(h)) this.byHost.set(h, r)
+  }
+
+  find(name: string, website?: string): CompanyMatch | undefined {
+    const k = nameKey(name)
+    const byName = k ? this.byName.get(k) : undefined
+    if (byName) return { company: byName, by: 'name' }
+    const h = hostKey(website)
+    const byHost = h ? this.byHost.get(h) : undefined
+    return byHost ? { company: byHost, by: 'website' } : undefined
+  }
+}

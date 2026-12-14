@@ -68,7 +68,9 @@ export interface DashboardActions {
 
 export interface ImportResult {
   mode: 'merge' | 'replace'
-  counts: Record<string, { inserted: number; updated: number }>
+  // updated: rows already here in which Merge changed a value; unchanged: rows
+  // already here that the file left as they were.
+  counts: Record<string, { inserted: number; updated: number; unchanged: number }>
   skipped: string[]
 }
 

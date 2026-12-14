@@ -11,6 +11,7 @@ import {
   getState,
   getVersion,
   importData,
+  importResearch,
   sessionKey,
   updateChild,
   updateCompany,
@@ -58,7 +59,8 @@ describe('import', () => {
     file.companies[0].segment = 'Developer and operator'
     file.people[0].title = 'Chief Executive Officer'
     const r = await importData(db, file, 'merge', 'Tester')
-    expect(r.counts.companies).toEqual({ inserted: 0, updated: 2 })
+    expect(r.counts.companies).toEqual({ inserted: 0, updated: 1, unchanged: 1 })
+    expect(r.counts.people).toEqual({ inserted: 0, updated: 1, unchanged: 1 })
     const s = await getState(db)
     const c = s.companies.find((x) => x.id === 'C001')!
     expect(c.segment).toBe('Developer and operator')
@@ -175,6 +177,36 @@ describe('companies', () => {
     expect(c.stage).toBe('need_to_contact')
     await expect(createCompany(db, { name: 'gamma infra' }, 'A')).rejects.toMatchObject({ status: 409 })
   })
+
+  it('refuses the same developer under a legal suffix or another website path, naming the one on the board', async () => {
+    const d = await createCompany(db, { name: 'DATA4 Group' }, 'A')
+    expect(d.id).toBe('C003')
+    await expect(createCompany(db, { name: 'Data4' }, 'A')).rejects.toMatchObject({
+      status: 409,
+      message: 'Data4 is already on the board as DATA4 Group (C003).',
+    })
+    await expect(createCompany(db, { name: 'data4 group' }, 'A')).rejects.toMatchObject({
+      status: 409,
+      message: 'data4 group is already on the board (C003).',
+    })
+    await expect(createCompany(db, { name: 'Alpha France', website: 'https://www.alpha.example/fr' }, 'A')).rejects.toMatchObject({
+      status: 409,
+      message: 'alpha.example is the website of Alpha Data Centres (C001), already on the board.',
+    })
+    // A research file for the same developer then matches the one block.
+    const r = await importResearch(db, [{ company: 'Data4 SAS', leadership: [{ name: 'Test Leader D', title: 'CEO' }] }], 'R')
+    expect(r.companies).toEqual({ created: [], matched: ['C003'] })
+    expect((await getState(db)).companies).toHaveLength(3)
+  })
+
+  it('refuses a rename to the name of another developer on the board', async () => {
+    await expect(updateCompany(db, 'C002', { name: 'Alpha Data Centres Ltd' }, 'A')).rejects.toMatchObject({
+      status: 409,
+      message: 'Alpha Data Centres Ltd is already on the board as Alpha Data Centres (C001).',
+    })
+    const c = await updateCompany(db, 'C002', { name: 'Beta Campus SAS' }, 'A')
+    expect(c.name).toBe('Beta Campus SAS')
+  })
 })
 
 describe('child records', () => {
@@ -251,5 +283,179 @@ describe('logged contacts', () => {
     await deleteChild(db, 'people', 'P001', 'A')
     const s = await getState(db)
     expect(s.interactions.find((x) => x.id === i.id)!.person_id).toBeNull()
+  })
+})
+
+// The research rows a refreshed sheet file would carry: the sample file plus
+// the extra rows given.
+function fileWith(extra: { companies?: Record<string, unknown>[]; people?: Record<string, unknown>[] }) {
+  const f = sampleFile()
+  return {
+    ...f,
+    companies: [...f.companies, ...(extra.companies ?? [])] as Record<string, unknown>[],
+    people: [...f.people, ...(extra.people ?? [])] as Record<string, unknown>[],
+  }
+}
+
+describe('merge import integrity', () => {
+  it('refuses a file whose ids belong to a developer and person added in the app, and changes nothing', async () => {
+    const gamma = await createCompany(db, { name: 'Gamma Manual' }, 'A')
+    expect(gamma.id).toBe('C003')
+    await updateCompany(db, 'C003', { stage: 'meeting_booked', owner: 'B', notes: 'Met at event' }, 'B')
+    const boss = await createChild(db, 'people', { company_id: 'C003', name: 'Gamma Boss', title: 'CEO' }, 'B')
+    expect(boss.id).toBe('P003')
+    await createInteraction(db, { company_id: 'C003', person_id: 'P003', date: '2026-12-10', channel: 'Email', direction: 'Outbound' }, 'B')
+    const v0 = await getVersion(db)
+
+    const file = fileWith({
+      companies: [{ id: 'C003', name: 'Delta From Sheet', status: 'Not contacted', segment: 'Hyperscale' }],
+      people: [{ id: 'P003', company_id: 'C001', name: 'Alpha Person Two', title: 'CFO' }],
+    })
+    file.companies[0].segment = 'Changed in the same file'
+    const err = await importData(db, file, 'merge', 'Tester').catch((e) => e)
+    expect(err).toBeInstanceOf(HttpError)
+    expect(err.status).toBe(409)
+    expect(err.message).toContain('nothing was changed: 2 ids in the file already belong to a different record here')
+    expect(err.message).toContain('C003 is "Gamma Manual" here but "Delta From Sheet" in the file')
+    expect(err.message).toContain('P003 is "Gamma Boss" at C003 here but "Alpha Person Two" at C001 in the file')
+
+    expect(await getVersion(db)).toBe(v0)
+    const s = await getState(db)
+    const c = s.companies.find((x) => x.id === 'C003')!
+    expect([c.name, c.stage, c.owner, c.notes, c.segment, c.contacts_count]).toEqual(['Gamma Manual', 'meeting_booked', 'B', 'Met at event', '', 1])
+    expect(s.companies.find((x) => x.id === 'C001')!.segment).toBe('Developer')
+    const p = s.people.find((x) => x.id === 'P003')!
+    expect([p.name, p.company_id]).toEqual(['Gamma Boss', 'C003'])
+    expect(s.interactions[0]).toMatchObject({ company_id: 'C003', person_id: 'P003' })
+  })
+
+  it('never moves a child row to another company', async () => {
+    const file = sampleFile()
+    file.people[1].company_id = 'C001'
+    await expect(importData(db, file, 'merge', 'T')).rejects.toThrow(
+      'P002 is "Executive Two" at C002 here but "Executive Two" at C001 in the file',
+    )
+    expect((await getState(db)).people.find((x) => x.id === 'P002')!.company_id).toBe('C002')
+  })
+
+  it('accepts the same developer under another spelling or by website, and never renames it', async () => {
+    const file = sampleFile()
+    file.companies[0].name = 'ALPHA DATA CENTRES SAS'
+    file.companies[1].name = 'Beta'
+    ;(file.companies[1] as Record<string, unknown>).website = 'https://beta.example'
+    file.people[0].name = 'executive one'
+    file.people[0].title = 'Chief Executive Officer'
+    await updateCompany(db, 'C002', { website: 'https://www.beta.example/en' }, 'A')
+    const r = await importData(db, file, 'merge', 'T')
+    expect(r.counts.people).toEqual({ inserted: 0, updated: 1, unchanged: 1 })
+    const s = await getState(db)
+    expect(s.companies.map((c) => [c.id, c.name])).toEqual([
+      ['C001', 'Alpha Data Centres'],
+      ['C002', 'Beta Campus'],
+    ])
+    const p = s.people.find((x) => x.id === 'P001')!
+    expect([p.name, p.title]).toEqual(['Executive One', 'Chief Executive Officer'])
+  })
+
+  it('matches projects, tools and sources by company and name, tool, link or title', async () => {
+    const renamed = sampleFile()
+    renamed.projects[0].name = 'LON9'
+    renamed.software[0].tool = 'Other DCIM'
+    renamed.sources[0].url = 'https://alpha.example/other'
+    await expect(importData(db, renamed, 'merge', 'T')).rejects.toThrow(
+      /3 ids .*J001 is "PAR1" at C001 here but "LON9" at C001 in the file; S001 is "Schneider EcoStruxure" at C001 here but "Other DCIM" at C001 in the file; R001 is "Annual report 2025" at C001 here but "Annual report 2025" at C001 in the file/,
+    )
+    // A source without a link in the file is the same source when its title matches.
+    const noLink = sampleFile()
+    noLink.sources[0].url = ''
+    noLink.sources[0].title = 'ANNUAL REPORT 2025'
+    noLink.sources[0].publisher = 'Alpha Group'
+    const r = await importData(db, noLink, 'merge', 'T')
+    expect(r.counts.sources).toEqual({ inserted: 0, updated: 1, unchanged: 0 })
+    const src = (await getState(db)).sources[0]
+    expect([src.title, src.url, src.publisher]).toEqual(['Annual report 2025', 'https://alpha.example/ar', 'Alpha Group'])
+  })
+
+  it('lists at most ten conflicts and says how many more', async () => {
+    const many = (prefix: string) =>
+      fileWith({ people: Array.from({ length: 12 }, (_, i) => ({ id: `P1${String(i).padStart(2, '0')}`, company_id: 'C001', name: `${prefix} ${i}` })) })
+    await importData(db, many('Stored Person'), 'merge', 'T')
+    const err = await importData(db, many('Other Person'), 'merge', 'T').catch((e) => e)
+    expect(err.status).toBe(409)
+    expect(err.message).toContain('12 ids in the file already belong')
+    expect(err.message).toContain('P109 is "Stored Person 9" at C001 here but "Other Person 9" at C001 in the file (and 2 more).')
+    expect(err.message).not.toContain('P110')
+  })
+
+  it('never blanks a field the file omits or leaves empty', async () => {
+    await updateCompany(db, 'C002', { contact_route: 'info@beta.example via web form', fit_notes: 'Good fit' }, 'A')
+    await updateChild(db, 'people', 'P001', { evidence: 'Company site' }, 'A')
+    // The sample file has no contact route or fit notes for C002 and no evidence for P001.
+    const same = await importData(db, sampleFile(), 'merge', 'T')
+    expect(same.counts.companies).toEqual({ inserted: 0, updated: 0, unchanged: 2 })
+    expect(same.counts.people).toEqual({ inserted: 0, updated: 0, unchanged: 2 })
+    // A row that lacks a key, or gives it as blank, keeps what is here.
+    const thin = sampleFile()
+    delete (thin.people[0] as Record<string, unknown>).office
+    ;(thin.companies[1] as Record<string, unknown>).fit_notes = ''
+    ;(thin.companies[1] as Record<string, unknown>).markets = null
+    await importData(db, thin, 'merge', 'T')
+    const s = await getState(db)
+    const c = s.companies.find((x) => x.id === 'C002')!
+    expect([c.contact_route, c.fit_notes, c.markets]).toEqual(['info@beta.example via web form', 'Good fit', 'Frankfurt'])
+    const p = s.people.find((x) => x.id === 'P001')!
+    expect([p.office, p.evidence]).toEqual(['Paris', 'Company site'])
+  })
+
+  it('fills website and contact route only where they are empty, and updates other research fields', async () => {
+    const first = sampleFile()
+    Object.assign(first.companies[1], { website: 'https://beta.example', contact_route: 'Web form', fit_notes: 'From the sheet' })
+    const r = await importData(db, first, 'merge', 'T')
+    expect(r.counts.companies).toEqual({ inserted: 0, updated: 1, unchanged: 1 })
+    let c = (await getState(db)).companies.find((x) => x.id === 'C002')!
+    expect([c.website, c.contact_route, c.fit_notes]).toEqual(['https://beta.example', 'Web form', 'From the sheet'])
+
+    await updateCompany(db, 'C002', { website: 'https://beta-campus.example', contact_route: 'press@beta.example' }, 'A')
+    const later = sampleFile()
+    Object.assign(later.companies[1], { website: 'https://beta.example', contact_route: 'Web form', fit_notes: 'Refreshed' })
+    await importData(db, later, 'merge', 'T')
+    c = (await getState(db)).companies.find((x) => x.id === 'C002')!
+    expect([c.website, c.contact_route, c.fit_notes]).toEqual(['https://beta-campus.example', 'press@beta.example', 'Refreshed'])
+  })
+})
+
+describe('ids', () => {
+  it('never gives out an id again after a delete', async () => {
+    const a = await createChild(db, 'people', { company_id: 'C001', name: 'Temp Person' }, 'A')
+    expect(a.id).toBe('P003')
+    await deleteChild(db, 'people', 'P003', 'A')
+    const b = await createChild(db, 'people', { company_id: 'C001', name: 'Next Person' }, 'A')
+    expect(b.id).toBe('P004')
+  })
+
+  it('moves past ids written by an import, even once they are deleted', async () => {
+    await importData(db, fileWith({ people: [{ id: 'P050', company_id: 'C001', name: 'Imported Person' }] }), 'merge', 'T')
+    await deleteChild(db, 'people', 'P050', 'A')
+    const p = await createChild(db, 'people', { company_id: 'C001', name: 'Next Person' }, 'A')
+    expect(p.id).toBe('P051')
+  })
+
+  it('keeps ids given out before a restore', async () => {
+    const backup = await exportData(db)
+    await createCompany(db, { name: 'Gamma After Backup' }, 'A')
+    await importData(db, JSON.parse(JSON.stringify(backup)), 'replace', 'Restorer')
+    const c = await createCompany(db, { name: 'Delta After Restore' }, 'A')
+    expect(c.id).toBe('C004')
+  })
+
+  it('an import with explicit ids and Add developer at the same time never collide', async () => {
+    const results = await Promise.allSettled([
+      createCompany(db, { name: 'Zeta Manual' }, 'A'),
+      importData(db, fileWith({ companies: [{ id: 'C003', name: 'Eta From File' }] }), 'merge', 'T'),
+    ])
+    for (const r of results) if (r.status === 'rejected') expect(r.reason).toMatchObject({ status: 409 })
+    const ids = (await getState(db)).companies.map((c) => c.id)
+    expect(new Set(ids).size).toBe(ids.length)
+    expect(results.some((r) => r.status === 'fulfilled')).toBe(true)
   })
 })

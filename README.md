@@ -39,9 +39,9 @@ Then **load the starting file**: sign in, Import / export, choose the starting f
 - **Log every contact** in the company's Outreach tab. Logging the first outbound contact moves the company from Need to contact to Contacted, and a next step entered there becomes the company's next step. Overdue next steps are red on the board and counted at the top.
 - **Back up** weekly: Import / export, Download full backup. Store the file in the restricted Drive folder. Neon also keeps its own point-in-time history.
 - **Restore** a backup: Import / export, choose the backup, Replace everything, type REPLACE.
-- **Refresh research** later: produce a file in the same format and import it with Merge. Merge adds new companies and people and refreshes research fields, and never touches stages, owners, next steps, notes, title checks or logged contacts.
+- **Refresh research** later: to add developers or top up known ones, import a research file (`docs/research.md`); it matches developers by name or website and gives new rows fresh ids. Merge of a dashboard file suits files that keep this dashboard's ids. It adds missing rows and updates research fields the file gives a value for. It never clears a value, fills website and contact route only where empty, never renames a developer or moves a row to another one, and never touches stages, owners, next steps, notes, title checks or logged contacts. If an id in the file belongs to a different developer or record here, it refuses the whole file and changes nothing (`docs/decisions/2026-12-14-merge-import-rules.md`).
 - **Change the password**: change `TEAM_PASSWORD` in Vercel and redeploy. Everyone is signed out. Do this when someone leaves the team.
-- **Add developers**: one at a time with Add developer, several at once with a research file (format and brief in `docs/research.md`).
+- **Add developers**: one at a time with Add developer, several at once with a research file (format and brief in `docs/research.md`). Both refuse or match a developer already on the board under the same name (case, accents and legal suffixes ignored) or website. Ids (C001, P001 and so on) are never given out twice, even after a delete.
 - **Change the stages**: edit `lib/stages.ts`. Labels and colours can change freely; renaming a stage id needs a data migration.
 
 ### Running costs and limits to know

@@ -5,7 +5,19 @@
 import { z } from 'zod'
 import type { Db, Row } from './db'
 import { guardRecord } from './guard'
-import { ResearchFile, companyKey, evidenceLabel, hostKey, normaliseBasis, plainKey, roleGroup } from './research'
+import {
+  CompanyMatcher,
+  ResearchFile,
+  companyKey,
+  evidenceLabel,
+  hostKey,
+  normaliseBasis,
+  plainKey,
+  roleGroup,
+  sameCompany,
+  type CompanyMatch,
+  type CompanyRef,
+} from './research'
 import { DEFAULT_STAGE, stageFromAny, stageLabel } from './stages'
 import type { Activity, Company, DashboardState, Interaction, Person, Project, Software, Source } from './types'
 import {
@@ -155,15 +167,50 @@ async function logActivity(
   )
 }
 
-async function nextId(tx: Db, table: ChildTable | 'companies'): Promise<string> {
-  await tx.query('select pg_advisory_xact_lock($1)', [LOCK[table]])
-  const prefix = ID_PREFIX[table]
-  const rows = await tx.query<{ n: number | null }>(
-    `select max(substring(id from 2)::int) as n from ${table} where id ~ $1`,
-    [`^${prefix}[0-9]+$`],
+type IdTable = ChildTable | 'companies'
+const ID_TABLES: readonly IdTable[] = ['companies', 'people', 'projects', 'software', 'sources']
+
+// Advisory locks per table, always taken in the order of ID_TABLES so two
+// writers cannot deadlock. Anything that allocates or writes explicit ids holds
+// the lock of that table until its transaction ends.
+async function lockTables(tx: Db, tables: readonly IdTable[]): Promise<void> {
+  for (const t of ID_TABLES) if (tables.includes(t)) await tx.query('select pg_advisory_xact_lock($1)', [LOCK[t]])
+}
+
+// Ids are never reused, even after a delete: meta keeps a high-water mark per
+// table ('next_id:people' holds the next number to give out). The mark is at
+// least max(existing) + 1, so ids written by an import also move it on.
+const markKey = (table: IdTable) => `next_id:${table}`
+
+async function raiseMark(tx: Db, table: IdTable): Promise<void> {
+  await tx.query(
+    `insert into meta(key, value)
+     select $1, (coalesce(max(substring(id from 2)::int), 0) + 1)::text from ${table}
+     on conflict (key) do update set value = greatest(meta.value::int, excluded.value::int)::text`,
+    [markKey(table)],
   )
-  const n = (rows[0]?.n ?? 0) + 1
-  return `${prefix}${String(n).padStart(3, '0')}`
+}
+
+async function nextId(tx: Db, table: IdTable): Promise<string> {
+  await lockTables(tx, [table])
+  await raiseMark(tx, table)
+  const rows = await tx.query<{ n: number }>(
+    `update meta set value = (value::int + 1)::text where key = $1 returning (value::int - 1) as n`,
+    [markKey(table)],
+  )
+  return `${ID_PREFIX[table]}${String(rows[0].n).padStart(3, '0')}`
+}
+
+async function companyMatcher(tx: Db, exceptId?: string): Promise<CompanyMatcher> {
+  const rows = await tx.query<CompanyRef>('select id, name, website from companies order by length(id), id')
+  return new CompanyMatcher(rows.filter((r) => r.id !== exceptId))
+}
+
+function duplicateMessage(name: string, website: string | undefined, hit: CompanyMatch): string {
+  const known = `${hit.company.name} (${hit.company.id})`
+  if (hit.by === 'website') return `${hostKey(website)} is the website of ${known}, already on the board.`
+  if (hit.company.name.trim().toLowerCase() === name.trim().toLowerCase()) return `${name} is already on the board (${hit.company.id}).`
+  return `${name} is already on the board as ${known}.`
 }
 
 const COMPANY_SELECT = `
@@ -257,8 +304,10 @@ export async function createCompany(db: Db, input: unknown, actor: string): Prom
   const data = parse(CompanyCreate, input)
   guard('companies', data)
   return db.tx(async (tx) => {
-    const dupe = await tx.query('select id from companies where lower(name) = lower($1)', [data.name])
-    if (dupe.length) throw new HttpError(409, `${data.name} is already on the board (${dupe[0].id}).`)
+    // The same match as a research file, so one developer is never added twice.
+    await lockTables(tx, ['companies'])
+    const hit = (await companyMatcher(tx)).find(data.name, data.website)
+    if (hit) throw new HttpError(409, duplicateMessage(data.name, data.website, hit))
     const id = await nextId(tx, 'companies')
     const fields = Object.keys(data)
     await tx.query(
@@ -274,11 +323,17 @@ export async function updateCompany(db: Db, id: string, input: unknown, actor: s
   const patch = parse(CompanyPatch, input) as Row
   guard('companies', patch)
   return db.tx(async (tx) => {
+    if (typeof patch.name === 'string') await lockTables(tx, ['companies'])
     const rows = await tx.query<Company>('select * from companies where id = $1 for update', [id])
     const before = rows[0]
     if (!before) throw new HttpError(404, `No company ${id}`)
     const changed = changedFields(before as unknown as Row, patch)
     if (!changed.length) return requireCompany(tx, id)
+    // A rename may not take the name of another developer on the board.
+    if (changed.includes('name') && companyKey(String(patch.name)) !== companyKey(before.name)) {
+      const hit = (await companyMatcher(tx, id)).find(String(patch.name))
+      if (hit) throw new HttpError(409, duplicateMessage(String(patch.name), undefined, hit))
+    }
     await tx.query(
       `update companies set ${setClause(changed, 2)}, updated_at = now(), updated_by = $${changed.length + 2} where id = $1`,
       [id, ...changed.map((f) => patch[f]), actor],
@@ -583,10 +638,105 @@ export const ImportFile = z.object({
 })
 export type ImportFileT = z.infer<typeof ImportFile>
 
+export interface ImportCount {
+  inserted: number
+  // Merge only: rows already here in which at least one value changed.
+  updated: number
+  // Merge only: rows already here that the file left as they were.
+  unchanged: number
+}
+
 export interface ImportResult {
   mode: 'merge' | 'replace'
-  counts: Record<string, { inserted: number; updated: number }>
+  counts: Record<string, ImportCount>
   skipped: string[]
+}
+
+// Merge rules (docs/decisions/2026-12-14-merge-import-rules.md). On a row
+// already here Merge never changes a company's name, a child row's company or
+// a team field; all the fields it may change are text.
+const mergeable = (table: ChildTable) =>
+  CHILD_FIELDS[table].filter((f) => f !== 'company_id' && !CHILD_TEAM_FIELDS[table].includes(f))
+const MERGE_UPDATE: Record<IdTable, readonly string[]> = {
+  companies: COMPANY_RESEARCH_FIELDS.filter((f) => f !== 'name'),
+  people: mergeable('people'),
+  projects: mergeable('projects'),
+  software: mergeable('software'),
+  sources: mergeable('sources'),
+}
+// Filled from the file only while empty here: what the team edits in the
+// drawer (website, contact route) and what identifies a child row, which a
+// file can otherwise only change in case, accents or punctuation.
+const MERGE_FILL_ONLY: Record<IdTable, readonly string[]> = {
+  companies: ['website', 'contact_route'],
+  people: ['name'],
+  projects: ['name'],
+  software: ['tool'],
+  sources: ['title', 'url'],
+}
+
+const keyOf = (v: unknown) => plainKey(String(v ?? ''))
+const text = (v: unknown) => (typeof v === 'string' ? v : '')
+
+// Is the row stored under this id the same thing as the file's row with that
+// id? Companies by name or website host (as Add developer and research files);
+// child rows by company and name, tool, link or, without a link, title.
+function sameRecord(table: IdTable, stored: Row, file: Row): boolean {
+  if (table === 'companies') {
+    return sameCompany({ name: text(stored.name), website: text(stored.website) }, { name: text(file.name), website: text(file.website) })
+  }
+  if (stored.company_id !== file.company_id) return false
+  if (table === 'sources') {
+    const a = text(stored.url).trim()
+    const b = text(file.url).trim()
+    if (a && b) return a === b
+    return keyOf(stored.title) === keyOf(file.title)
+  }
+  const field = CHILD_SCHEMAS[table].nameField
+  return keyOf(stored[field]) === keyOf(file[field])
+}
+
+function describeRecord(table: IdTable, r: Row): string {
+  const raw = table === 'software' ? r.tool : table === 'sources' ? r.title || r.url : r.name
+  const name = `"${text(raw).trim() || 'no name'}"`
+  return table === 'companies' ? name : `${name} at ${text(r.company_id)}`
+}
+
+// The values Merge writes on a row already here: only fields the file gives a
+// value for; an absent or blank field keeps the stored value.
+function mergePatch(table: IdTable, stored: Row, file: Row): Row {
+  const patch: Row = {}
+  for (const f of MERGE_UPDATE[table]) {
+    const v = file[f]
+    if (typeof v !== 'string' || v === '') continue
+    const now = text(stored[f])
+    if (MERGE_FILL_ONLY[table].includes(f) && now !== '') continue
+    if (v !== now) patch[f] = v
+  }
+  return patch
+}
+
+function conflictMessage(conflicts: string[]): string {
+  const n = conflicts.length
+  const more = n > 10 ? ` (and ${n - 10} more)` : ''
+  return (
+    `Import refused, nothing was changed: ${n === 1 ? '1 id in the file already belongs' : `${n} ids in the file already belong`} ` +
+    `to a different record here. ${conflicts.slice(0, 10).join('; ')}${more}. ` +
+    'Give those rows new ids, or add the developers with a research file, which matches them by name and website.'
+  )
+}
+
+// Ids in the file that name a different record here, as "id is X here but Y in
+// the file". Merge refuses the whole file if there is any.
+function mergeConflicts(table: IdTable, rows: Row[], stored: Map<string, Row>): string[] {
+  const out: string[] = []
+  for (const r of rows) {
+    const here = stored.get(String(r.id))
+    if (here && !sameRecord(table, here, r)) {
+      out.push(`${String(r.id)} is ${describeRecord(table, here)} here but ${describeRecord(table, r)} in the file`)
+    }
+  }
+  return out
 }
 
 function fill(row: Row, fields: readonly string[]): Row {
@@ -642,28 +792,37 @@ function checkImport(file: ImportFileT): string[] {
   return problems
 }
 
-async function upsertRows(
-  tx: Db,
-  table: string,
-  rows: Row[],
-  fields: readonly string[],
-  updateFields: readonly string[],
-  actor: string,
-): Promise<{ inserted: number; updated: number }> {
-  if (!rows.length) return { inserted: 0, updated: 0 }
+async function insertRows(tx: Db, table: IdTable, rows: Row[], fields: readonly string[], actor: string): Promise<number> {
+  if (!rows.length) return 0
   const cols = ['id', ...fields]
-  const conflict = updateFields.length
-    ? `do update set ${updateFields.map((f) => `${f} = excluded.${f}`).join(', ')}, updated_at = now(), updated_by = excluded.updated_by`
-    : 'do nothing'
-  const res = await tx.query<{ inserted: boolean }>(
+  await tx.query(
     `insert into ${table} (${cols.join(', ')}, updated_by)
-     select ${cols.join(', ')}, $2 from json_populate_recordset(null::${table}, $1::text::json)
-     on conflict (id) ${conflict}
-     returning (xmax = 0) as inserted`,
+     select ${cols.join(', ')}, $2 from json_populate_recordset(null::${table}, $1::text::json)`,
     [JSON.stringify(rows.map((r) => fill(r, fields))), actor],
   )
-  const inserted = res.filter((r) => r.inserted).length
-  return { inserted, updated: res.length - inserted }
+  return rows.length
+}
+
+// Applies Merge patches ({ id, field: value }) in one statement. A field a
+// patch does not name keeps its stored value.
+async function updateRows(tx: Db, table: IdTable, patches: Row[], actor: string): Promise<void> {
+  if (!patches.length) return
+  const cols = [...new Set(patches.flatMap((p) => Object.keys(p).filter((k) => k !== 'id')))]
+  await tx.query(
+    `update ${table} t set ${cols.map((c) => `${c} = coalesce(x.${c}, t.${c})`).join(', ')}, updated_at = now(), updated_by = $2
+     from jsonb_to_recordset($1::text::jsonb) as x(id text, ${cols.map((c) => `${c} text`).join(', ')})
+     where t.id = x.id`,
+    [JSON.stringify(patches), actor],
+  )
+}
+
+async function storedRows(tx: Db, table: IdTable, ids: string[]): Promise<Map<string, Row>> {
+  if (!ids.length) return new Map()
+  const rows = await tx.query(
+    `select * from ${table} where id in (select jsonb_array_elements_text($1::text::jsonb)) for update`,
+    [JSON.stringify(ids)],
+  )
+  return new Map(rows.map((r) => [String(r.id), r]))
 }
 
 export async function importData(
@@ -690,24 +849,52 @@ export async function importData(
   const skipped: string[] = []
 
   return db.tx(async (tx) => {
+    // The same locks as nextId, so ids written from the file cannot race an id
+    // given out by Add developer or a research import.
+    await lockTables(tx, ID_TABLES)
+    const tables: [IdTable, Row[]][] = [
+      ['companies', companies],
+      ['people', file.people as Row[]],
+      ['projects', file.projects as Row[]],
+      ['software', file.software as Row[]],
+      ['sources', file.sources as Row[]],
+    ]
+    const fieldsOf = (table: IdTable) => (table === 'companies' ? COMPANY_FIELDS : CHILD_FIELDS[table])
     const counts: ImportResult['counts'] = {}
+
     if (mode === 'replace') {
       for (const t of ['interactions', 'software', 'sources', 'projects', 'people', 'companies']) await tx.query(`delete from ${t}`)
+      for (const [table, rows] of tables) {
+        counts[table] = { inserted: await insertRows(tx, table, rows, fieldsOf(table), actor), updated: 0, unchanged: 0 }
+      }
+    } else {
+      // Check every id against what is here before writing anything.
+      const stored = new Map<IdTable, Map<string, Row>>()
+      const conflicts: string[] = []
+      for (const [table, rows] of tables) {
+        const here = await storedRows(tx, table, rows.map((r) => String(r.id)))
+        stored.set(table, here)
+        conflicts.push(...mergeConflicts(table, rows, here))
+      }
+      if (conflicts.length) throw new HttpError(409, conflictMessage(conflicts))
+      for (const [table, rows] of tables) {
+        const here = stored.get(table)!
+        const fresh = rows.filter((r) => !here.has(String(r.id)))
+        const patches: Row[] = []
+        for (const r of rows) {
+          const before = here.get(String(r.id))
+          if (!before) continue
+          const patch = mergePatch(table, before, r)
+          if (Object.keys(patch).length) patches.push({ id: r.id, ...patch })
+        }
+        await insertRows(tx, table, fresh, fieldsOf(table), actor)
+        await updateRows(tx, table, patches, actor)
+        counts[table] = { inserted: fresh.length, updated: patches.length, unchanged: rows.length - fresh.length - patches.length }
+      }
     }
-    counts.companies = await upsertRows(
-      tx,
-      'companies',
-      companies,
-      COMPANY_FIELDS,
-      mode === 'replace' ? COMPANY_FIELDS : COMPANY_RESEARCH_FIELDS,
-      actor,
-    )
-    for (const table of ['people', 'projects', 'software', 'sources'] as const) {
-      const fields = CHILD_FIELDS[table]
-      const team = CHILD_TEAM_FIELDS[table]
-      const update = mode === 'replace' ? fields : fields.filter((f) => !team.includes(f))
-      counts[table] = await upsertRows(tx, table, file[table] as Row[], fields, update, actor)
-    }
+    // Ids written from the file are never given out again, even once deleted.
+    for (const table of ID_TABLES) await raiseMark(tx, table)
+
     if (mode === 'replace') {
       if (file.interactions.length) {
         const fields = ['company_id', 'person_id', 'date', 'channel', 'direction', 'summary', 'outcome', 'next_step', 'next_step_due', 'logged_by']
@@ -718,7 +905,7 @@ export async function importData(
         )
       }
       await tx.query(`select setval(pg_get_serial_sequence('interactions', 'id'), coalesce((select max(id) from interactions), 0) + 1, false)`)
-      counts.interactions = { inserted: file.interactions.length, updated: 0 }
+      counts.interactions = { inserted: file.interactions.length, updated: 0, unchanged: 0 }
     } else if (file.interactions.length) {
       skipped.push(`${file.interactions.length} logged contacts (they are restored only with Replace)`)
     }
@@ -788,10 +975,20 @@ export interface ResearchImportResult {
   skipped_unnamed: number
 }
 
+// The keys a source is known by within its company: its link, and its title
+// with its publisher.
+function sourceKeys(url: string | undefined, title: string | undefined, publisher: string | undefined): string[] {
+  const keys: string[] = []
+  const u = (url ?? '').trim()
+  if (u) keys.push(`url:${u}`)
+  if ((title ?? '').trim()) keys.push(`title:${plainKey(title ?? '')}|${plainKey(publisher ?? '')}`)
+  return keys
+}
+
 // Adds companies from a research file (docs/research.md). A company already on
 // the dashboard (same name or same website) keeps its id, stage and every team
 // field; only people, projects, tools and sources it does not have are added.
-// A new company gets the next free id and starts in Need to contact.
+// A new company gets the next unused id and starts in Need to contact.
 export async function importResearch(db: Db, input: unknown, actor: string): Promise<ResearchImportResult> {
   const r = ResearchFile.safeParse(input)
   if (!r.success) throw new HttpError(400, `Not a valid research file: ${formatZodError(r.error)}`)
@@ -824,18 +1021,19 @@ export async function importResearch(db: Db, input: unknown, actor: string): Pro
       skipped_duplicates: 0,
       skipped_unnamed: 0,
     }
-    const existing = await tx.query<{ id: string; name: string; website: string }>('select id, name, website from companies')
-    const byName = new Map(existing.map((c) => [companyKey(c.name), c.id]))
-    const byHost = new Map(existing.filter((c) => hostKey(c.website)).map((c) => [hostKey(c.website), c.id]))
+    // All id locks first, in a fixed order, so this cannot deadlock with Merge.
+    await lockTables(tx, ID_TABLES)
+    const known = await companyMatcher(tx)
 
     for (const c of list) {
-      let id = byName.get(companyKey(c.company)) ?? (hostKey(c.website) ? byHost.get(hostKey(c.website)) : undefined)
+      let id = known.find(c.company, c.website)?.company.id
       const isNew = !id
       if (id) {
         result.companies.matched.push(id)
       } else {
         id = await nextId(tx, 'companies')
         const seen = c.leadership.find((l) => /^\d{4}-\d{2}-\d{2}$/.test(l.seen ?? ''))?.seen ?? today
+        const website = /^https?:\/\//i.test(c.website ?? '') ? (c.website ?? '') : ''
         await tx.query(
           `insert into companies (id, name, segment, markets, hq_city, hq_country, legal_entity, ownership, european_offices,
              website, fit_notes, research_gaps, researched_on, updated_by)
@@ -850,15 +1048,14 @@ export async function importResearch(db: Db, input: unknown, actor: string): Pro
             c.legal_or_parent ?? '',
             c.ownership ?? '',
             c.european_offices ?? '',
-            /^https?:\/\//i.test(c.website ?? '') ? c.website : '',
+            website,
             c.fit_notes ?? '',
             c.gaps ?? '',
             seen,
             actor,
           ],
         )
-        byName.set(companyKey(c.company), id)
-        if (hostKey(c.website)) byHost.set(hostKey(c.website), id)
+        known.add({ id, name: c.company, website })
         result.companies.created.push(id)
       }
 
@@ -866,7 +1063,11 @@ export async function importResearch(db: Db, input: unknown, actor: string): Pro
         people: new Set((await tx.query<{ name: string }>('select name from people where company_id = $1', [id])).map((x) => plainKey(x.name))),
         projects: new Set((await tx.query<{ name: string }>('select name from projects where company_id = $1', [id])).map((x) => plainKey(x.name))),
         software: new Set((await tx.query<{ tool: string }>('select tool from software where company_id = $1', [id])).map((x) => plainKey(x.tool))),
-        sources: new Set((await tx.query<{ url: string }>('select url from sources where company_id = $1', [id])).map((x) => x.url.trim())),
+        sources: new Set(
+          (await tx.query<{ url: string; title: string; publisher: string }>('select url, title, publisher from sources where company_id = $1', [id])).flatMap(
+            (x) => sourceKeys(x.url, x.title, x.publisher),
+          ),
+        ),
       }
       let added = 0
 
@@ -961,7 +1162,8 @@ export async function importResearch(db: Db, input: unknown, actor: string): Pro
           result.skipped_unnamed++
           continue
         }
-        if (url && have.sources.has(url)) {
+        // A link identifies a source; without one, its title and publisher do.
+        if (have.sources.has(url ? `url:${url}` : sourceKeys('', src.title, src.publisher)[0])) {
           result.skipped_duplicates++
           continue
         }
@@ -970,7 +1172,7 @@ export async function importResearch(db: Db, input: unknown, actor: string): Pro
           `insert into sources (id, company_id, title, publisher, date, type, url, updated_by) values ($1, $2, $3, $4, $5, $6, $7, $8)`,
           [rid, id, src.title ?? '', src.publisher ?? '', src.date ?? '', src.type ?? '', url, actor],
         )
-        if (url) have.sources.add(url)
+        for (const k of sourceKeys(url, src.title, src.publisher)) have.sources.add(k)
         result.added.sources++
         added++
       }

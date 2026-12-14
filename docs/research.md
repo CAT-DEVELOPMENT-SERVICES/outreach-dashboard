@@ -10,8 +10,8 @@ There are two ways to add a developer, and both keep the team's work (stages, ow
 
 For one or many developers with full research, produce a research file in the format below and load it on **Import / export**. The app recognises the format and:
 
-- creates each new company with the next free id, in Need to contact;
-- recognises a company already on the dashboard by its name (ignoring case, accents and legal suffixes such as SAS or Ltd) or by its website, and then only adds the people, projects, tools and sources it does not have yet;
+- creates each new company with the next unused id, in Need to contact;
+- recognises a company already on the dashboard by its name (ignoring case, accents and legal suffixes such as SAS or Ltd) or by its website, and then only adds the people, projects, tools and sources it does not have yet (a source by its link or, without one, by its title and publisher);
 - sets each person's role group from the title and maps each power basis to the six values the dashboard uses, keeping the original wording in "basis as stated";
 - refuses the whole file if any personal email address, phone number or personal profile link is in it.
 

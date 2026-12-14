@@ -46,6 +46,12 @@ test('outreach journey', async ({ page, browser }) => {
   await page.getByRole('button', { name: /^import/i }).click()
   await expect(page.getByText(/inserted/i).first()).toBeVisible()
 
+  // Merging the same file again adds and changes nothing, and says so.
+  await page.locator('input[type=file]').setInputFiles(path.join(__dirname, 'fixture.json'))
+  await page.getByRole('button', { name: 'Import and merge' }).click()
+  await expect(page.getByRole('columnheader', { name: 'Unchanged' })).toBeVisible()
+  await expect(page.getByRole('row', { name: /^Companies\s*0\s*0\s*3$/ })).toBeVisible()
+
   // Add developers from a synthetic research file: one new, one already there.
   await page.locator('input[type=file]').setInputFiles(path.join(__dirname, 'research-fixture.json'))
   await expect(page.getByText('Research file', { exact: false }).first()).toBeVisible()

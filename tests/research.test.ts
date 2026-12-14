@@ -83,6 +83,32 @@ describe('research files', () => {
     expect(byHost.companies.matched).toEqual(['C003'])
   })
 
+  it('adds a source without a link once, however often the file is imported', async () => {
+    const file = [
+      {
+        ...newDeveloper,
+        sources: [
+          { title: 'Annual report (PDF, no link)', publisher: 'Delta' },
+          { url: 'https://delta.example/team', title: 'Team', publisher: 'Delta' },
+        ],
+      },
+    ]
+    for (let i = 0; i < 3; i++) await importResearch(db, file, 'Researcher')
+    const again = await importResearch(
+      db,
+      [{ ...newDeveloper, sources: [{ title: 'ANNUAL REPORT (pdf, no link)', publisher: 'delta' }, { title: 'Annual report (PDF, no link)', publisher: 'Delta Group' }] }],
+      'Researcher',
+    )
+    // Same title and publisher: already there. Another publisher: a different source.
+    expect(again.added.sources).toBe(1)
+    const sources = (await getState(db)).sources.filter((x) => x.company_id === 'C003')
+    expect(sources.map((x) => [x.title, x.publisher, x.url])).toEqual([
+      ['Annual report (PDF, no link)', 'Delta', ''],
+      ['Team', 'Delta', 'https://delta.example/team'],
+      ['Annual report (PDF, no link)', 'Delta Group', ''],
+    ])
+  })
+
   it('reports rows with no name instead of adding or hiding them', async () => {
     const r = await importResearch(
       db,
