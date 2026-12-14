@@ -1,0 +1,226 @@
+/* Import and export page. Colours come from the tokens in app/globals.css. */
+
+.pageName {
+  font-size: var(--fs-sm);
+  opacity: 0.75;
+  white-space: nowrap;
+}
+
+.column {
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto;
+  padding: 24px 20px 48px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.section {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.section p {
+  margin: 0;
+}
+
+.lead {
+  color: var(--ink-2);
+}
+
+.warning {
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--warn);
+  background: var(--warn-soft);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+}
+
+.warningLabel {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--warn);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.fieldLabel {
+  display: block;
+  margin-bottom: 6px;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.fileInput {
+  display: block;
+  max-width: 100%;
+  padding: 6px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: var(--fs-sm);
+}
+
+.fileInput:focus-visible {
+  border-color: var(--accent);
+}
+
+.hint {
+  margin-top: 4px;
+}
+
+.preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+
+table.compact {
+  width: auto;
+  min-width: min(360px, 100%);
+}
+
+table.compact th {
+  position: static;
+}
+
+table.compact td,
+table.compact th {
+  padding: 6px 12px;
+}
+
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+table.compact th.num {
+  text-align: right;
+}
+
+.fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.legend {
+  padding: 0;
+  margin-bottom: 6px;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.option input {
+  margin: 3px 0 0;
+  flex: none;
+  accent-color: var(--accent);
+}
+
+.optionSelected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.optionDanger.optionSelected {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.optionText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.optionTitle {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.optionDesc {
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+}
+
+.confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 280px;
+}
+
+.confirmInput {
+  font-family: var(--mono);
+  letter-spacing: 0.05em;
+}
+
+/* An empty live region stays in the accessibility tree but takes no gap. */
+.live:empty {
+  position: absolute;
+}
+
+.result {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--ok);
+  border-radius: var(--radius);
+  background: var(--ok-soft);
+}
+
+.result table.compact td,
+.result table.compact th {
+  background: var(--surface);
+}
+
+.skipped {
+  margin: 0;
+  padding-left: 18px;
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+}
+
+.status {
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+}

@@ -6,7 +6,7 @@
 // tools are optional layers. Drawn on a canvas, so the List view carries the
 // same companies for screen readers. The graph data is built in lib/graph.
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import ForceGraph2D, { type ForceGraphMethods, type LinkObject, type NodeObject } from 'react-force-graph-2d'
 import type { CompanyIndex } from '@/lib/derive'
 import {
@@ -360,6 +360,13 @@ export default function Graph(props: GraphProps) {
   )
 
   const onNodeHover = useCallback((n: GNode | null) => setHoverId(n ? n.id : null), [])
+
+  // Changing what is shown refits the view once the new layout settles; a
+  // background refetch never moves the view.
+  const toggle = (set: (v: boolean) => void) => (e: ChangeEvent<HTMLInputElement>) => {
+    fitted.current = false
+    set(e.target.checked)
+  }
   const clearFocus = useCallback(() => setFocusId(null), [])
 
   const extras = [
@@ -381,19 +388,19 @@ export default function Graph(props: GraphProps) {
         <fieldset className={styles.toggles}>
           <legend className="sr-only">Show on the graph</legend>
           <label className={styles.toggle}>
-            <input type="checkbox" checked={people} onChange={(e) => setPeople(e.target.checked)} />
+            <input type="checkbox" checked={people} onChange={toggle(setPeople)} />
             People
           </label>
           <label className={styles.toggle}>
-            <input type="checkbox" checked={markets} onChange={(e) => setMarkets(e.target.checked)} />
+            <input type="checkbox" checked={markets} onChange={toggle(setMarkets)} />
             Markets
           </label>
           <label className={styles.toggle}>
-            <input type="checkbox" checked={software} onChange={(e) => setSoftware(e.target.checked)} />
+            <input type="checkbox" checked={software} onChange={toggle(setSoftware)} />
             Software
           </label>
           <label className={styles.toggle}>
-            <input type="checkbox" checked={contactedOnly} onChange={(e) => setContactedOnly(e.target.checked)} />
+            <input type="checkbox" checked={contactedOnly} onChange={toggle(setContactedOnly)} />
             Contacted only
           </label>
         </fieldset>
@@ -464,8 +471,9 @@ export default function Graph(props: GraphProps) {
                 <span style={{ height: 1, background: CONTACT_LINK }} />
                 <span style={{ height: 4, background: CONTACT_LINK }} />
               </span>
-              Line thickness: contacts logged; no line: not contacted
+              Line thickness: contacts logged
             </li>
+            <li className={`${styles.legendItem} muted`}>No line: not contacted yet</li>
           </ul>
         </div>
       </div>
@@ -495,7 +503,7 @@ export default function Graph(props: GraphProps) {
             onBackgroundClick={clearFocus}
             onEngineStop={onEngineStop}
             warmupTicks={reduced ? 150 : 0}
-            cooldownTime={reduced ? 600 : 6000}
+            cooldownTime={reduced ? 600 : 4000}
             minZoom={0.2}
             maxZoom={8}
           />
