@@ -45,4 +45,5 @@ An adversarial review of the guard after security-3 confirmed six faults:
   - `(a)` or a bare `arobase` used as the at sign;
   - personal sites on a subdomain (`janedoe.medium.com`, `janedoe.substack.com`);
   - Mastodon and other federated profile links (`mastodon.social/@jane`; the handle `@jane@mastodon.social` is refused as an address);
-  - networks not named above (GitHub, Reddit, Pinterest, Snapchat, Linktree and others).
+  - networks not named above (GitHub, Reddit, Pinterest, Snapchat, Linktree and others);
+  - (added in `2026-12-14-health-guard-and-focus-follow-up.md`) a role word followed by a two-letter part that is a first name (`info.jo@`), and LinkedIn article links (`linkedin.com/pulse/`), which often end with the author's name.

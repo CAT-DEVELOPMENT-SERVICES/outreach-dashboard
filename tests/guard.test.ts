@@ -9,6 +9,29 @@ describe('personal-data guard', () => {
       expect(findPersonalData(ok), ok).toEqual([])
   })
 
+  it('reads a role word followed by a personal name as a personal address', () => {
+    for (const e of [
+      'office.max.mustermann@firma.de',
+      'team.jane.doe@example.com',
+      'sales-jane.doe@example.com',
+      'info.jane@example.com',
+      'contact+jane.doe@example.com',
+      'office.max.mustermann(at)firma(punkt)de',
+    ])
+      expect(findPersonalData(e), e).toHaveLength(1)
+    // Role words, regions, two-letter codes and numbers may follow.
+    for (const ok of [
+      'press.office@example.com',
+      'investor.relations@example.com',
+      'sales-uk@example.com',
+      'info.de.emea@example.com',
+      'contact_us@example.com',
+      'support-24@example.com',
+      'info(at)firma(punkt)de',
+    ])
+      expect(findPersonalData(ok), ok).toEqual([])
+  })
+
   it('flags addresses outside plain ASCII', () => {
     for (const e of ['jérôme.dupont@exemple.fr', 'jane@exämple.de', 'jane.doe＠example.com', 'jane.doe﹫example.com', 'mailto:jane.doe%40example.com'])
       expect(findPersonalData(e), e).toHaveLength(1)
@@ -156,6 +179,9 @@ describe('personal-data guard', () => {
       'https://www.google.com/url?q=https%253A%252F%252Fwww.xing.com%252Fprofile%252FJane',
       'https://www.linkedin.com%2Fin%2Fjane',
       'https://www.linkedin.com／in／jane',
+      // A post link carries its author's profile name.
+      'https://www.linkedin.com/posts/jane-doe-1234_activity-7000',
+      'https://de.linkedin.com/posts/acme-data-centres_news-activity-7001',
     ])
       expect(findPersonalData(l), l).toHaveLength(1)
   })
@@ -164,6 +190,7 @@ describe('personal-data guard', () => {
     for (const ok of [
       'https://www.linkedin.com/company/example',
       'https://www.linkedin.com/showcase/example-data-centres',
+      'https://www.linkedin.com/feed/update/urn:li:activity:7000000000000000000',
       'https://www.xing.com/pages/example',
       'https://www.box.com/s/abc',
       'https://www.netflix.com/title/1',

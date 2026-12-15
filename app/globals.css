@@ -421,6 +421,11 @@ h3 {
   color: var(--ink);
   font-size: var(--fs-sm);
 }
+/* Focus lands on the main content only as a fallback (CompanyDrawer); the
+   landmark is announced, and a ring round the whole page would only distract. */
+.main:focus-visible {
+  box-shadow: none;
+}
 .main {
   flex: 1;
   display: flex;

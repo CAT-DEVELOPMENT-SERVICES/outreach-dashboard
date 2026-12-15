@@ -9,7 +9,7 @@ import type { StageId } from '@/lib/stages'
 import ActivityFeed from './ActivityFeed'
 import AddCompanyDialog from './AddCompanyDialog'
 import Board from './Board'
-import CompanyDrawer from './CompanyDrawer'
+import CompanyDrawer, { MAIN_ID } from './CompanyDrawer'
 import { forgetStoredEmail } from './LoginForm'
 import ListView from './ListView'
 import StatsBar from './StatsBar'
@@ -207,7 +207,7 @@ function Dashboard() {
         </button>
       </header>
 
-      <main className="main">
+      <main id={MAIN_ID} className="main" tabIndex={-1}>
         {error && !state && (
           <div className="card" style={{ padding: 16 }} role="alert">
             <strong>Could not load the dashboard.</strong> <span className="muted">{error.message}</span>

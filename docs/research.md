@@ -12,6 +12,7 @@ For one or many developers with full research, produce a research file in the fo
 
 - creates each new company with the next unused id, in Need to contact;
 - recognises a company already on the dashboard by its name (ignoring case, accents and legal suffixes such as SAS or Ltd) or by its website, and then only adds the people, projects, tools and sources it does not have yet (a source by its link or, without one, by its title and publisher);
+- leaves out a person who was deleted at that developer earlier, under any id;
 - sets each person's role group from the title and maps each power basis to the six values the dashboard uses, keeping the original wording in "basis as stated";
 - refuses the whole file if any personal email address, phone number or personal profile link is in it.
 
@@ -35,6 +36,8 @@ Collect evidenced facts for the internal outreach dashboard of Cat Development, 
 - Public web only. Never log in, register, pay or pass a CAPTCHA. Skip LinkedIn, ZoomInfo, Apollo, RocketReach, Crunchbase Pro, Lusha and similar.
 - NEVER record personal contact details: no email addresses, no phone numbers, no personal social media URLs, no home addresses or home towns, no photos, ages or birth dates. Names, titles and company office city only.
 - Do not cite X, Twitter, Facebook, Instagram, TikTok, Threads, Bluesky or Medium accounts, YouTube channels or about.me pages, not even the company's own: the import refuses every link to them. Cite the company's site, a press release or the video's own link instead.
+- Do not cite LinkedIn post links (`linkedin.com/posts/...`): they carry the author's profile name, so the import refuses them, a company's own posts included. Cite the company page (`linkedin.com/company/...`), the post's `linkedin.com/feed/update/urn:li:activity:...` link, or the company's own announcement.
+- A person deleted from the dashboard is not added back by a research file at the same developer; the import counts them as "deleted here earlier".
 - Companies and public bodies only. If a "company" turns out to be a private individual trading in their own name, do not research the person: return the company with a gap note.
 - Never invent anything. If a fact is not found, write "not public". Do not guess capacities; never convert or mix IT MW, facility MW and MVA. Copy the basis the source uses; if the source just says "MW" record "MW (basis not stated)".
 - Primary sources first (company site, annual report, regulator or registry). Press only for leads and dates, and say so in source_type.

@@ -34,7 +34,12 @@ export function devFallbacksAllowed(): boolean {
   return !(process.env.DATABASE_URL || process.env.POSTGRES_URL)
 }
 
-let storedSecret: Promise<string> | null = null
+// The key kept in the database, once this server instance has read it. Kept on
+// globalThis, like the connection (lib/db.ts), so every route bundle of the
+// instance shares it.
+type KeyHolder = { pending?: Promise<string>; value?: string }
+const keyHolder = globalThis as unknown as { __outreachSessionKey?: KeyHolder }
+const stored = (): KeyHolder => (keyHolder.__outreachSessionKey ??= {})
 
 export async function sessionSecret(): Promise<string> {
   const s = process.env.SESSION_SECRET
@@ -42,16 +47,38 @@ export async function sessionSecret(): Promise<string> {
   if (s && s.length < 32) throw new AuthConfigError('SESSION_SECRET must be at least 32 characters.')
   if (devFallbacksAllowed()) return DEV_SECRET
   // A real database without SESSION_SECRET: the key kept in that database.
-  if (!storedSecret) {
-    storedSecret = (async () => {
+  const h = stored()
+  if (h.value) return h.value
+  if (!h.pending) {
+    const p = (async () => {
       const [{ getDb }, { sessionKey }] = await Promise.all([import('./db'), import('./repo')])
       return sessionKey(await getDb())
     })()
-    storedSecret.catch(() => {
-      storedSecret = null
-    })
+    h.pending = p
+    p.then(
+      (key) => {
+        h.value = key
+      },
+      () => {
+        if (h.pending === p) h.pending = undefined
+      },
+    )
   }
-  return storedSecret
+  return h.pending
+}
+
+// Whether sessionSecret can answer without the database: SESSION_SECRET is
+// set (or set wrongly, which it reports without a query), the development key
+// applies, or this instance has already read the stored key. The public health
+// check verifies a cookie only then, so an anonymous request never opens the
+// database, whatever cookie it carries.
+export function sessionSecretReady(): boolean {
+  return Boolean(process.env.SESSION_SECRET) || devFallbacksAllowed() || Boolean(stored().value)
+}
+
+// For tests: forget the stored key this instance has read.
+export function forgetStoredSessionKey(): void {
+  keyHolder.__outreachSessionKey = {}
 }
 
 export function allowedDomains(): string[] {

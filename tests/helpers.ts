@@ -1,5 +1,5 @@
 import postgres from 'postgres'
-import { pgliteDb, postgresDb, type Db } from '@/lib/db'
+import { pgliteDb, postgresDb, type Db, type TxOptions } from '@/lib/db'
 import { ensureSchema } from '@/lib/schema'
 
 // Tests run on PGlite by default. Set TEST_DATABASE_URL to a disposable
@@ -50,7 +50,7 @@ export function recording(inner: Db, log: string[], fail?: (sql: string) => unkn
       if (err) throw err
       return d.query<T>(text, params)
     },
-    tx: <T,>(fn: (x: Db) => Promise<T>) => d.tx((x) => fn(wrap(x))),
+    tx: <T,>(fn: (x: Db) => Promise<T>, opts?: TxOptions) => d.tx((x) => fn(wrap(x)), opts),
     close: () => d.close(),
   })
   return wrap(inner)

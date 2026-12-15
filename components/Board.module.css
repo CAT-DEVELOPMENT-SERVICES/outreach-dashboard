@@ -181,6 +181,10 @@
   transform: translateY(-1px);
   box-shadow: var(--shadow-2);
 }
+.area:focus-visible {
+  box-shadow: var(--focus);
+}
+
 .block:focus-visible {
   outline: none;
   box-shadow: var(--focus), var(--shadow-1);

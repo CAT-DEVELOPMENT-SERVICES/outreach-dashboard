@@ -2,8 +2,9 @@ import { spawnSync } from 'node:child_process'
 import { describe, expect, it } from 'vitest'
 
 // Research, seed and export files name people. .gitignore keeps every JSON
-// file out of git, in any folder, except the project's configuration and the
-// synthetic fixtures it lists.
+// file out of git, in any folder and any letter case, with its copies and
+// variants, except the project's configuration and the synthetic fixtures it
+// lists.
 
 const root = import.meta.dirname + '/..'
 
@@ -36,6 +37,20 @@ describe('.gitignore', () => {
       'private/a.json',
       'research/a.json',
       'seed/a.json',
+    ]
+    expect(ignored(files)).toEqual(files)
+  })
+
+  it('ignores them in any letter case, and their copies and variants', () => {
+    const files = [
+      'tests/x.JSON',
+      'docs/Research.Json',
+      'backup.json.bak',
+      'scripts/seed.json.gz',
+      'combined.json~',
+      'people.jsonl',
+      'e2e/people.NDJSON',
+      'a.ndjson',
     ]
     expect(ignored(files)).toEqual(files)
   })

@@ -12,7 +12,7 @@ Review finding ux-6: a developer's name could not be corrected in the app, and a
 2. **Remove**: "Remove developer" at the bottom of the Overview tab. The user types the developer's name exactly as shown; the button stays disabled until it matches, and the server checks it again (`DELETE /api/companies/<id>` with `{ "confirm": "<name>" }`, signed in only). Surrounding spaces are ignored; case is not.
 3. One transaction in `lib/repo.ts` (`deleteCompany`) deletes the developer with its people, projects, software tools, sources and logged contacts. It erases its people from the history exactly as deleting a person does, and records one activity row naming the developer and what went with it, for example "removed Example Edge (C012) with 2 people, 1 project and 3 logged contacts".
 4. The delete first takes every id table lock in the order an import takes them, so it waits for a running import and holds the people lock before it redacts the history. (Amended the same day: it then locks the developer's logged contacts before its row, the order the contact routes take them in, see `2026-12-14-remove-developer-follow-up.md`.)
-5. The removed developer's id is never given out again.
+5. The removed developer's id is never given out again. (Amended: nor does Merge bring it back, with anything under it, see `2026-12-14-import-integrity-follow-up.md`.)
 
 ## Not chosen
 

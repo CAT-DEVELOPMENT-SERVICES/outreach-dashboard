@@ -331,6 +331,10 @@ const Area = memo(function Area({ stage, companies, todayIso, onOpen, canOpen }:
     <section
       ref={setNodeRef}
       data-stage={stage.id}
+      // Where focus goes when a drawer opened from a card here closes and the
+      // card has gone (CompanyDrawer).
+      data-focus-return=""
+      tabIndex={-1}
       aria-labelledby={headingId}
       className={cx(styles.area, stage.id === DEFAULT_STAGE && styles.pool, stage.id === 'parked' && styles.quiet, active && styles.dropReady, isOver && styles.over)}
       style={stageVar(stage.id)}

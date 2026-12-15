@@ -159,7 +159,7 @@ const MODES: { id: Mode; title: string; desc: string }[] = [
   {
     id: 'merge',
     title: 'Merge research (recommended)',
-    desc: 'Adds the rows the dashboard lacks and updates research fields the file gives a value for. A blank or missing value never clears one here; website and contact route are only filled where empty. Keeps every stage, owner, next step, note, title check and logged contact. If an id in the file belongs to a different company or person here, nothing is imported. Logged contacts in the file are not imported.',
+    desc: 'Adds the rows the dashboard lacks and updates research fields the file gives a value for. A blank or missing value never clears one here; website and contact route are only filled where empty. A project\'s capacity, power basis, status, year and evidence are updated together or not at all. Rows deleted here are not added back. Keeps every stage, owner, next step, note, title check and logged contact. If an id in the file belongs to a different company or person here, nothing is imported. Logged contacts in the file are not imported.',
   },
   {
     id: 'replace',
@@ -492,10 +492,14 @@ export default function ImportExport() {
                     </tr>
                   </tbody>
                 </table>
-                {(added.skipped_duplicates > 0 || added.skipped_unnamed > 0) && (
+                {(added.skipped_duplicates > 0 || added.skipped_unnamed > 0 || added.skipped_deleted > 0) && (
                   <p className="muted small">
                     Not added: {n(added.skipped_duplicates)} already present
-                    {added.skipped_unnamed > 0 ? `, ${n(added.skipped_unnamed)} with no name or title` : ''}.
+                    {added.skipped_unnamed > 0 ? `, ${n(added.skipped_unnamed)} with no name or title` : ''}
+                    {added.skipped_deleted > 0
+                      ? `, ${n(added.skipped_deleted)} ${added.skipped_deleted === 1 ? 'person' : 'people'} deleted here earlier`
+                      : ''}
+                    .
                   </p>
                 )}
                 <div className={styles.actions}>

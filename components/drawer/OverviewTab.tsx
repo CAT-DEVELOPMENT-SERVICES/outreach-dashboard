@@ -209,7 +209,7 @@ function RemoveDeveloper({
           <form className={styles.formCard} aria-label="Remove developer" onSubmit={remove} noValidate>
             <p className={`small ${styles.flush}`}>
               This deletes {name} and everything under it: {under.slice(0, -1).join(', ')} and {under[under.length - 1]}. Its people are also
-              removed from the history. The activity log keeps one entry naming {name}. Backups downloaded earlier still hold it.
+              removed from the history. The activity log keeps one entry naming {name}. A Merge import does not add it back. Backups downloaded earlier still hold it.
             </p>
             <div className="field" style={{ marginTop: 10 }}>
               <label htmlFor={inputId}>Type {name} to confirm</label>

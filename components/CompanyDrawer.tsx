@@ -49,6 +49,10 @@ const PANELS: Record<TabId, (p: TabProps) => ReactNode> = {
   history: HistoryTab,
 }
 
+// The dashboard's main content (components/Dashboard.tsx), where focus goes
+// when nothing nearer is left to return to.
+export const MAIN_ID = 'main-content'
+
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
@@ -100,13 +104,21 @@ export default function CompanyDrawer(props: CompanyDrawerProps) {
   }, [close])
 
   // Focus moves to the company name on open and back to where it was on close.
+  // When that control has gone, focus moves to the developer's card if it is
+  // still on the page (a stage change moves it to another area), else to the
+  // region the control was in (a board area, when the developer was removed),
+  // else to the main content; never to the top of the page.
+  const companyId = company.id
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const region = previous?.closest<HTMLElement>('[data-focus-return]') ?? null
     headingRef.current?.focus()
     return () => {
-      if (previous?.isConnected) previous.focus()
+      if (previous?.isConnected) return previous.focus()
+      const card = document.querySelector<HTMLElement>(`[data-company-id="${CSS.escape(companyId)}"]`)
+      ;(card ?? (region?.isConnected ? region : null) ?? document.getElementById(MAIN_ID))?.focus()
     }
-  }, [])
+  }, [companyId])
 
   // Escape closes; Tab and Shift+Tab stay inside the drawer.
   useEffect(() => {

@@ -36,7 +36,7 @@ const SPACED_AT = new RegExp(
 )
 
 // Links to a person's own page. LinkedIn company and showcase pages are fine;
-// Sales Navigator and Recruiter links to a person are not. Every WhatsApp and
+// Sales Navigator and Recruiter links to a person, and post links, are not. Every WhatsApp and
 // Telegram chat link is refused. On X, Twitter, Facebook, Instagram, TikTok,
 // Threads, Bluesky, Medium, YouTube and about.me a company's account cannot be
 // told from a person's, so every account link there is refused. Group 1 names
@@ -44,6 +44,9 @@ const SPACED_AT = new RegExp(
 const PROFILE: RegExp[] = [
   /(linkedin\.com\/(?:mwlite\/)?(?:in|pub|profile|sales\/(?:lead|people))\/)/i,
   /(linkedin\.com\/(?:talent|recruiter)\/)\S*?profile\//i,
+  // A post link carries its author's profile name (posts/jane-doe-1234_...),
+  // and a company's post cannot be told from a person's.
+  /(linkedin\.com\/posts\/)/i,
   /(?<![\w-])(lnkd\.in\/)\S/i,
   /(xing\.com\/profile\/)/i,
   /(?<![\w-])(wa\.me\/)\S/i,
@@ -90,8 +93,15 @@ const REGISTER_BEFORE =
 const UNIT_AFTER =
   /^\s*(?:mw|mwe|mwit|kw|kwe|gw|mva|kva|kv|mwh|gwh|twh|m2|m3|sqm|sq\.?\s?(?:ft|m)|ft2|ha|hectares?|acres?|[kmg]?hz|%|eur|€|usd|\$|gbp|£)(?!\p{L})/iu
 
-const ROLE_LOCAL =
-  /^(info|information|contact|contacts|contactus|hello|hi|enquiries|enquiry|inquiries|inquiry|sales|press|presse|media|pr|news|marketing|communication|communications|comms|ir|investor|investors|investorrelations|partnerships|partnership|partners|bd|business|commercial|office|reception|accueil|admin|support|service|services|helpdesk|datacenter|datacenters|datacentre|datacentres|leasing|lettings|realestate|property|properties|development|developments|projects|team|general|mail|kontakt|anfrage|vertrieb|contato|geral|hej|post)([._+-].*)?$/i
+// An organisation mailbox: a role word, then at most two more parts, each
+// another role word, a word that completes one (investor-relations,
+// press.office), a region, a two-letter code (contact.fr) or a number. Anything
+// else after the role word, such as office.max.mustermann or sales-jane.doe,
+// reads as a person's address.
+const ROLE_WORDS =
+  'info|information|contact|contacts|contactus|hello|hi|enquiries|enquiry|inquiries|inquiry|sales|press|presse|media|pr|news|marketing|communication|communications|comms|ir|investor|investors|investorrelations|partnerships|partnership|partners|bd|business|commercial|office|reception|accueil|admin|support|service|services|helpdesk|datacenter|datacenters|datacentre|datacentres|leasing|lettings|realestate|property|properties|development|developments|projects|team|general|mail|kontakt|anfrage|vertrieb|contato|geral|hej|post'
+const ROLE_PART = `${ROLE_WORDS}|relations|relation|office|desk|centre|center|department|dept|unit|global|international|intl|europe|emea|apac|americas|amer|latam|nordics|nordic|dach|benelux|iberia|[a-z]{2}|[0-9]{1,4}`
+const ROLE_LOCAL = new RegExp(`^(?:${ROLE_WORDS})(?:[._+-](?:${ROLE_PART})){0,2}$`, 'i')
 
 export interface GuardOptions {
   allowPhone?: boolean

@@ -139,10 +139,44 @@ create table if not exists login_failures (
 
 insert into meta(key, value)
 select 'data_version', coalesce(max(id), 0)::text from activity
-on conflict (key) do nothing
+on conflict (key) do nothing;
+
+-- Ids deleted in the app, so that Merge never adds them back, and, for a
+-- deleted person, a SHA-256 hash of their company id and name key, so that no
+-- import adds them back under a new id either. The name itself is not kept.
+create table if not exists removed_ids (
+  id text primary key,
+  company_id text not null default '',
+  person_key text not null default '',
+  removed_at timestamptz not null default now()
+);
+create index if not exists removed_ids_person_key on removed_ids(person_key);
+
+-- The high-water mark of each id table (lib/repo.ts nextId), set from the ids
+-- already stored, so that data written before the marks existed never gives a
+-- deleted top id out again.
+insert into meta(key, value)
+select 'next_id:companies', (coalesce(max(substring(id from 2)::bigint), 0) + 1)::text from companies
+on conflict (key) do update set value = greatest(meta.value::bigint, excluded.value::bigint)::text;
+
+insert into meta(key, value)
+select 'next_id:people', (coalesce(max(substring(id from 2)::bigint), 0) + 1)::text from people
+on conflict (key) do update set value = greatest(meta.value::bigint, excluded.value::bigint)::text;
+
+insert into meta(key, value)
+select 'next_id:projects', (coalesce(max(substring(id from 2)::bigint), 0) + 1)::text from projects
+on conflict (key) do update set value = greatest(meta.value::bigint, excluded.value::bigint)::text;
+
+insert into meta(key, value)
+select 'next_id:software', (coalesce(max(substring(id from 2)::bigint), 0) + 1)::text from software
+on conflict (key) do update set value = greatest(meta.value::bigint, excluded.value::bigint)::text;
+
+insert into meta(key, value)
+select 'next_id:sources', (coalesce(max(substring(id from 2)::bigint), 0) + 1)::text from sources
+on conflict (key) do update set value = greatest(meta.value::bigint, excluded.value::bigint)::text
 `
 
-export const SCHEMA_VERSION = '3'
+export const SCHEMA_VERSION = '4'
 
 // How long DDL may wait for a table lock before it gives up and tries again.
 // CREATE INDEX IF NOT EXISTS locks its table even when the index exists, so

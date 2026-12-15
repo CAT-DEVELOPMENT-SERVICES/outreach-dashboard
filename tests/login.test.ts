@@ -7,7 +7,7 @@ import {
   loginFailures,
   loginSucceeded,
 } from '@/lib/repo'
-import { freshDb, onPostgres } from './helpers'
+import { freshDb, onPostgres, recording } from './helpers'
 
 // The route and the health check take their database from getDb; here it is
 // the test database, or a counting fake for the health check.
@@ -22,7 +22,7 @@ const { GET } = await import('@/app/api/health/route')
 const { HEALTH_FAIL_MS, HEALTH_OK_MS, databaseState, health, resetHealthCache } = await import('@/lib/health')
 const { ConfigError } = await import('@/lib/config-error')
 const { databaseSeen, noteDatabase, postgresDb } = await import('@/lib/db')
-const { signSession } = await import('@/lib/auth')
+const { forgetStoredSessionKey, sessionSecretReady, signSession } = await import('@/lib/auth')
 const { NextRequest } = await import('next/server')
 
 const PASSWORD = 'correct horse battery staple'
@@ -68,6 +68,39 @@ describe('sign-in throttle counters', () => {
     // The refused client's own count is taken back, so it is not blocked by it later.
     expect(await loginFailures(db, 'newcomer', t0)).toEqual({ client: 0, total: LOGIN_TOTAL_LIMIT })
     expect((await beginLoginAttempt(db, 'newcomer', new Date('2026-12-14T10:15:00Z'))).allowed).toBe(true)
+  })
+
+  it('once the total is full, refused attempts from new clients write no rows', async () => {
+    for (let c = 0; c < LOGIN_TOTAL_LIMIT / LOGIN_CLIENT_LIMIT; c++)
+      for (let i = 0; i < LOGIN_CLIENT_LIMIT; i++) await beginLoginAttempt(db, `c${c}`, t0)
+    const before = await db.query(`select bucket, failures from login_failures order by bucket`)
+    for (let i = 0; i < 30; i++) expect((await beginLoginAttempt(db, `new${i}`, t0)).allowed).toBe(false)
+    expect(await db.query(`select bucket, failures from login_failures order by bucket`)).toEqual(before)
+  })
+
+  it('a client refused because the total filled up meanwhile leaves no row behind', async () => {
+    for (let i = 0; i < LOGIN_TOTAL_LIMIT - 1; i++) await beginLoginAttempt(db, `c${Math.floor(i / LOGIN_CLIENT_LIMIT)}`, t0)
+    // Another attempt fills the total between this one's check and its count.
+    const racing: Db = {
+      kind: db.kind,
+      query: db.query.bind(db),
+      close: () => db.close(),
+      tx: (fn) =>
+        db.tx((tx) =>
+          fn({
+            ...tx,
+            async query<T>(text: string, params?: unknown[]) {
+              const rows = await tx.query<T>(text, params)
+              if (text.startsWith('insert into login_failures') && String(params?.[0]).startsWith('client:'))
+                await tx.query(`update login_failures set failures = $1 where bucket = 'total'`, [LOGIN_TOTAL_LIMIT])
+              return rows
+            },
+          }),
+        ),
+    }
+    expect((await beginLoginAttempt(racing, 'late', t0)).allowed).toBe(false)
+    expect(await db.query(`select 1 from login_failures where bucket = $1`, ['client:late'])).toEqual([])
+    expect(await db.query(`select 1 from login_failures where failures = 0`)).toEqual([])
   })
 
   it('a correct password clears the client count but not the total', async () => {
@@ -303,6 +336,50 @@ describe('health check', () => {
     expect(databaseSeen()).toBe('ok')
     expect(await (await GET(healthRequest())).json()).toMatchObject({ database: 'ok' })
     expect(calls.n).toBe(1)
+  })
+
+  // As on Vercel without SESSION_SECRET: the signing key is in the database.
+  function storedKeyDeployment() {
+    vi.stubEnv('TEAM_PASSWORD', PASSWORD)
+    vi.stubEnv('SESSION_SECRET', '')
+    vi.stubEnv('NODE_ENV', 'production')
+    vi.stubEnv('DATABASE_URL', 'postgres://user@db.invalid/outreach')
+    forgetStoredSessionKey()
+  }
+
+  it('a cookie never makes the public answer open the database before the instance has its signing key', async () => {
+    const calls = countingDb()
+    storedKeyDeployment()
+    expect(sessionSecretReady()).toBe(false)
+    const forged = 'eyJhbGciOiJIUzI1NiJ9.eyJuYW1lIjoiQWxleCJ9.c2lnbmF0dXJl'
+    for (const cookie of ['junk', forged]) {
+      const res = await GET(healthRequest(cookie))
+      expect(await res.json()).toEqual({ ok: true, password: 'set', database: 'not checked' })
+    }
+    expect(calls).toEqual({ n: 0, opened: 0 })
+    expect(databaseSeen()).toBe('not checked')
+  })
+
+  it('once the instance has read its stored key, a signed-in request gets a live check and a made-up cookie still none', async () => {
+    const db = await freshDb()
+    try {
+      const log: string[] = []
+      dbHolder.get = async () => recording(db, log)
+      storedKeyDeployment()
+      const token = await signSession('Alex Martin')
+      expect(sessionSecretReady()).toBe(true)
+      log.length = 0
+      // The anonymous answer: what the instance last saw (the Postgres driver
+      // notes its own queries, PGlite does not), with no query of its own.
+      const seen = databaseSeen()
+      expect(await (await GET(healthRequest('junk'))).json()).toEqual({ ok: true, password: 'set', database: seen })
+      expect(log).toEqual([])
+      expect(await (await GET(healthRequest(token))).json()).toEqual({ ok: true, password: 'set', database: 'ok' })
+      expect(log).toEqual(['select 1'])
+    } finally {
+      forgetStoredSessionKey()
+      await db.close()
+    }
   })
 
   it('says not configured without a database URL, and only set or missing for the password', async () => {

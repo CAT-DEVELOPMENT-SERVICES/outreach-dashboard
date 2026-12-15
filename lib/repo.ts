@@ -218,14 +218,17 @@ async function lockTables(tx: Db, tables: readonly IdTable[]): Promise<void> {
 
 // Ids are never reused, even after a delete: meta keeps a high-water mark per
 // table ('next_id:people' holds the next number to give out). The mark is at
-// least max(existing) + 1, so ids written by an import also move it on.
+// least max(existing) + 1, so ids written by an import also move it on. The
+// schema sets the marks from the stored ids (lib/schema.ts). Numbers are
+// bigint: an import takes ids of up to 7 digits (ImportFile), and nothing here
+// may overflow, since a mark is never lowered.
 const markKey = (table: IdTable) => `next_id:${table}`
 
 async function raiseMark(tx: Db, table: IdTable): Promise<void> {
   await tx.query(
     `insert into meta(key, value)
-     select $1, (coalesce(max(substring(id from 2)::int), 0) + 1)::text from ${table}
-     on conflict (key) do update set value = greatest(meta.value::int, excluded.value::int)::text`,
+     select $1, (coalesce(max(substring(id from 2)::bigint), 0) + 1)::text from ${table}
+     on conflict (key) do update set value = greatest(meta.value::bigint, excluded.value::bigint)::text`,
     [markKey(table)],
   )
 }
@@ -233,11 +236,43 @@ async function raiseMark(tx: Db, table: IdTable): Promise<void> {
 async function nextId(tx: Db, table: IdTable): Promise<string> {
   await lockTables(tx, [table])
   await raiseMark(tx, table)
-  const rows = await tx.query<{ n: number }>(
-    `update meta set value = (value::int + 1)::text where key = $1 returning (value::int - 1) as n`,
+  const rows = await tx.query<{ n: string }>(
+    `update meta set value = (value::bigint + 1)::text where key = $1 returning (value::bigint - 1)::text as n`,
     [markKey(table)],
   )
-  return `${ID_PREFIX[table]}${String(rows[0].n).padStart(3, '0')}`
+  return `${ID_PREFIX[table]}${rows[0].n.padStart(3, '0')}`
+}
+
+// ---------------------------------------------------------------- deleted ids
+
+// Ids deleted in the app are kept in removed_ids, so that Merge never adds them
+// back (docs/decisions/2026-12-14-import-integrity-follow-up.md). A deleted
+// person also leaves a SHA-256 hash of their company id and name key, so that
+// no import adds them back at that developer under a new id. The name itself
+// is not kept.
+async function personKey(companyId: string, name: string): Promise<string> {
+  const data = new TextEncoder().encode(`${companyId}\n${matchKey(name)}`)
+  const digest = await crypto.subtle.digest('SHA-256', data)
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+// Whether a person of this name was deleted at this developer.
+async function personDeleted(tx: Db, companyId: string, name: string): Promise<boolean> {
+  const rows = await tx.query(`select 1 from removed_ids where person_key = $1 limit 1`, [await personKey(companyId, name)])
+  return rows.length > 0
+}
+
+async function recordRemoved(tx: Db, rows: { id: string; company_id: string; name?: string }[]): Promise<void> {
+  if (!rows.length) return
+  const list = await Promise.all(
+    rows.map(async (r) => ({ id: r.id, company_id: r.company_id, person_key: r.name === undefined ? '' : await personKey(r.company_id, r.name) })),
+  )
+  await tx.query(
+    `insert into removed_ids(id, company_id, person_key)
+     select id, company_id, person_key from jsonb_to_recordset($1::text::jsonb) as x(id text, company_id text, person_key text)
+     on conflict (id) do update set company_id = excluded.company_id, person_key = excluded.person_key, removed_at = now()`,
+    [JSON.stringify(list)],
+  )
 }
 
 async function companyMatcher(tx: Db, exceptId?: string): Promise<CompanyMatcher> {
@@ -362,12 +397,26 @@ export async function beginLoginAttempt(db: Db, client: string, now: Date = new 
          select bucket, window_start from login_failures where window_start < $1::timestamptz for update skip locked)`,
       [new Date(now.getTime() - LOGIN_KEEP_MS).toISOString()],
     )
+    // Once the total is full, refuse before the client's row is written, so
+    // refused attempts from ever new addresses store nothing. A plain read: a
+    // success that frees a place meanwhile only makes this refusal cautious.
+    const full = await tx.query(
+      `select 1 from login_failures where bucket = $1 and window_start = $2::timestamptz and failures >= $3`,
+      [TOTAL_BUCKET, windowStart, LOGIN_TOTAL_LIMIT],
+    )
+    if (full.length) return { allowed: false, retryAfter, windowStart }
     if ((await count(tx, clientBucket(client), LOGIN_CLIENT_LIMIT)).length === 0) return { allowed: false, retryAfter, windowStart }
     if ((await count(tx, TOTAL_BUCKET, LOGIN_TOTAL_LIMIT)).length === 0) {
+      // The total filled up meanwhile: take the client's count back, and drop
+      // its row once that leaves nothing.
       await tx.query(
         `update login_failures set failures = failures - 1 where bucket = $1 and window_start = $2::timestamptz`,
         [clientBucket(client), windowStart],
       )
+      await tx.query(`delete from login_failures where bucket = $1 and window_start = $2::timestamptz and failures = 0`, [
+        clientBucket(client),
+        windowStart,
+      ])
       return { allowed: false, retryAfter, windowStart }
     }
     return { allowed: true, retryAfter: 0, windowStart }
@@ -408,10 +457,11 @@ export async function getVersion(db: Db): Promise<number> {
   return rows[0]?.v ?? 0
 }
 
+// One read-only snapshot: every table and the version as of the same moment,
+// so a person never arrives without their developer, nor a version without
+// the data it stands for.
 export async function getState(db: Db): Promise<DashboardState> {
   return db.tx(async (tx) => {
-    // The version first: each later statement sees at least everything up to
-    // it, so a client never holds a version newer than its data.
     const version = await getVersion(tx)
     const [companies, people, projects, software, sources, interactions, activity] = await Promise.all([
       tx.query<Company>(`${COMPANY_SELECT} order by lower(c.name)`),
@@ -425,7 +475,7 @@ export async function getState(db: Db): Promise<DashboardState> {
       ),
     ])
     return { version, companies, people, projects, software, sources, interactions, activity }
-  })
+  }, { snapshot: true })
 }
 
 // ---------------------------------------------------------------- companies
@@ -521,6 +571,14 @@ export async function deleteCompany(db: Db, id: string, input: unknown, actor: s
               (select count(*) from interactions where company_id = $1)::int as contacts`,
       [id],
     )
+    // Its id and every id under it stay deleted: Merge never adds them back.
+    const under = await tx.query<{ id: string; company_id: string }>(
+      `select id, company_id from projects where company_id = $1
+       union all select id, company_id from software where company_id = $1
+       union all select id, company_id from sources where company_id = $1`,
+      [id],
+    )
+    await recordRemoved(tx, [{ id, company_id: id }, ...people.map((p) => ({ id: p.id, company_id: id, name: p.name })), ...under])
     // People, projects, tools, sources and logged contacts go with it (on delete cascade).
     await tx.query('delete from companies where id = $1', [id])
     if (people.length) await redactPeopleHistory(tx, people)
@@ -615,6 +673,7 @@ export async function deleteChild(db: Db, table: ChildTable, id: string, actor: 
     const rows = await tx.query(`delete from ${table} where id = $1 returning *`, [id])
     const gone = rows[0]
     if (!gone) throw new HttpError(404, `No ${spec.label} ${id}`)
+    await recordRemoved(tx, [{ id, company_id: String(gone.company_id), name: table === 'people' ? String(gone.name) : undefined }])
     if (table === 'people') {
       // Deleting a person erases them: the history keeps only their id.
       await redactPeopleHistory(tx, [{ id, name: String(gone.name) }])
@@ -665,12 +724,16 @@ function detailFields(detail: unknown): string[] {
 // Removes people's names and recorded values from the history
 // (docs/decisions/2026-12-14-person-history-retention.md). Rows about a person
 // get a summary that names them by id and no detail; rows of logged contacts
-// with them lose their detail, and their name if a summary holds it. 'all'
-// covers every person row, for Replace, which swaps out the people table.
-async function redactPeopleHistory(tx: Db, people: { id: string; name: string }[] | 'all'): Promise<void> {
-  const list = people === 'all' ? await tx.query<{ id: string; name: string }>('select id, name from people') : people
-  const names = new Map(list.map((p) => [p.id, p.name]))
-  const ids = people === 'all' ? null : JSON.stringify(list.map((p) => p.id))
+// with them lose their detail, and their name if a summary holds it. Scope
+// 'all' covers every person row, for Replace, which swaps out the people
+// table; the names it passes are those of the people it deleted.
+async function redactPeopleHistory(
+  tx: Db,
+  people: { id: string; name: string }[],
+  scope: 'listed' | 'all' = 'listed',
+): Promise<void> {
+  const names = new Map(people.map((p) => [p.id, p.name]))
+  const ids = scope === 'all' ? null : JSON.stringify(people.map((p) => p.id))
   const rows = await tx.query<{ id: number; action: string; entity: string; entity_id: string; summary: string; detail: unknown }>(
     `select id, action, entity, entity_id, summary, detail from activity
      where (entity = 'person' and ($1::text is null or entity_id in (select jsonb_array_elements_text($1::text::jsonb))))
@@ -906,8 +969,15 @@ const dateOrNull = z.preprocess(
   (v) => (typeof v === 'string' && v.trim() ? v.trim() : null),
   z.union([z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD'), z.null()]),
 )
+// An id is its letter and 3 to 7 digits. A longer number is refused with the
+// row named, since it is almost always a typo, and every id given out after it
+// would be as long (marks are never lowered).
+const importId = (prefix: string) =>
+  z.string().regex(new RegExp(`^${prefix}[0-9]{3,7}$`), {
+    error: (iss) => `${JSON.stringify(String(iss.input)).slice(0, 40)} is not an id: use ${prefix} and 3 to 7 digits, such as ${prefix}012`,
+  })
 const ImportCompany = z.object({
-  id: z.string().regex(/^C[0-9]{3,}$/),
+  id: importId('C'),
   name: z.string().trim().min(1).max(300),
   stage: z.unknown().optional(),
   status: z.unknown().optional(),
@@ -929,7 +999,7 @@ const ImportCompany = z.object({
   notes: str.optional(),
 })
 const ImportPerson = z.object({
-  id: z.string().regex(/^P[0-9]{3,}$/),
+  id: importId('P'),
   company_id: z.string(),
   name: z.string().trim().min(1).max(300),
   title: str.optional(),
@@ -942,7 +1012,7 @@ const ImportPerson = z.object({
   notes: str.optional(),
 })
 const ImportProject = z.object({
-  id: z.string().regex(/^J[0-9]{3,}$/),
+  id: importId('J'),
   company_id: z.string(),
   type: str.optional(),
   name: str.optional(),
@@ -957,7 +1027,7 @@ const ImportProject = z.object({
   source_url: str.optional(),
 })
 const ImportSoftware = z.object({
-  id: z.string().regex(/^S[0-9]{3,}$/),
+  id: importId('S'),
   company_id: z.string(),
   tool: z.string().trim().min(1).max(300),
   category: str.optional(),
@@ -965,7 +1035,7 @@ const ImportSoftware = z.object({
   source_url: str.optional(),
 })
 const ImportSource = z.object({
-  id: z.string().regex(/^R[0-9]{3,}$/),
+  id: importId('R'),
   company_id: z.string(),
   title: str.optional(),
   publisher: str.optional(),
@@ -974,7 +1044,9 @@ const ImportSource = z.object({
   url: str.optional(),
 })
 const ImportInteraction = z.object({
-  id: z.number().int().positive(),
+  // A logged contact's id is a Postgres serial (int); a margin below its
+  // maximum leaves room for the contacts logged after a restore.
+  id: z.number().int().positive().max(999_999_999, { error: (iss) => `${String(iss.input)} is not a logged contact id: use at most 9 digits` }),
   company_id: z.string(),
   person_id: z.preprocess((v) => (typeof v === 'string' && v.trim() ? v.trim() : null), z.string().nullable()),
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -1087,15 +1159,32 @@ function conflictLine(table: IdTable, here: Row, file: Row): string {
   return `${String(file.id)} is ${a} here but ${b} in the file`
 }
 
+// A project's figure and what describes it: its power basis, status, year and
+// evidence. They are one statement from one source, so Merge writes them
+// together or not at all; a new capacity never keeps an old basis, nor a new
+// basis an old capacity.
+export const PROJECT_FIGURE_FIELDS = ['capacity', 'power_basis', 'basis_as_stated', 'status', 'year', 'evidence', 'source_url'] as const
+const isFigureField = (f: string) => (PROJECT_FIGURE_FIELDS as readonly string[]).includes(f)
+
 // The values Merge writes on a row already here: only fields the file gives a
-// value for; an absent or blank field keeps the stored value.
+// value for; an absent or blank field keeps the stored value. A project's
+// figure fields are the exception: if the file gives any of them a value, all
+// of them are written from the file, a blank basis as "not public"
+// (docs/decisions/2026-12-14-import-integrity-follow-up.md).
 function mergePatch(table: IdTable, stored: Row, file: Row): Row {
   const patch: Row = {}
+  const figure = table === 'projects' && PROJECT_FIGURE_FIELDS.some((f) => typeof file[f] === 'string' && file[f] !== '')
   for (const f of MERGE_UPDATE[table]) {
-    const v = file[f]
-    if (typeof v !== 'string' || v === '') continue
     const now = text(stored[f])
-    if (MERGE_FILL_ONLY[table].includes(f) && now !== '') continue
+    let v = file[f]
+    if (table === 'projects' && isFigureField(f)) {
+      if (!figure) continue
+      v = text(v)
+      if (f === 'power_basis' && v === '') v = 'not public'
+    } else {
+      if (typeof v !== 'string' || v === '') continue
+      if (MERGE_FILL_ONLY[table].includes(f) && now !== '') continue
+    }
     if (v !== now) patch[f] = v
   }
   return patch
@@ -1208,6 +1297,74 @@ async function storedRows(tx: Db, table: IdTable, ids: string[]): Promise<Map<st
   return new Map(rows.map((r) => [String(r.id), r]))
 }
 
+// The file's rows that Merge leaves out because they were deleted here
+// (removed_ids): a row whose own id was deleted, every row under a developer
+// that was removed, and a new person whose company and name key match a
+// deleted person. A row already on the board is never left out. The lines
+// name developers, an organisation, but people only by id, since they also go
+// into the import's activity row.
+async function removedInFile(
+  tx: Db,
+  tables: [IdTable, Row[]][],
+  stored: Map<IdTable, Map<string, Row>>,
+): Promise<{ ids: Set<string>; lines: string[] }> {
+  const fileIds = tables.flatMap(([, rows]) => rows.map((r) => String(r.id)))
+  const people = tables.find(([t]) => t === 'people')?.[1] ?? []
+  const fresh = people.filter((p) => !stored.get('people')?.has(String(p.id)))
+  const keys = new Map<string, string>()
+  for (const p of fresh) keys.set(String(p.id), await personKey(String(p.company_id), text(p.name)))
+  const hits = await tx.query<{ id: string; person_key: string }>(
+    `select id, person_key from removed_ids
+     where id in (select jsonb_array_elements_text($1::text::jsonb))
+        or (person_key <> '' and person_key in (select jsonb_array_elements_text($2::text::jsonb)))`,
+    [JSON.stringify(fileIds), JSON.stringify([...keys.values()])],
+  )
+  const deletedIds = new Set(hits.map((h) => h.id))
+  const deletedKeys = new Set(hits.map((h) => h.person_key).filter(Boolean))
+  const out = new Set<string>()
+  const lines: string[] = []
+  const list = (ids: string[]) => `${ids.slice(0, 10).join(', ')}${ids.length > 10 ? ` and ${ids.length - 10} more` : ''}`
+
+  const companies = (tables.find(([t]) => t === 'companies')?.[1] ?? []).filter(
+    (c) => deletedIds.has(String(c.id)) && !stored.get('companies')?.has(String(c.id)),
+  )
+  const gone = new Set(companies.map((c) => String(c.id)))
+  for (const c of companies) out.add(String(c.id))
+  let under = 0
+  for (const [table, rows] of tables) {
+    if (table === 'companies') continue
+    for (const r of rows) {
+      if (!gone.has(String(r.company_id)) || stored.get(table)?.has(String(r.id))) continue
+      out.add(String(r.id))
+      under++
+    }
+  }
+  if (companies.length) {
+    const names = companies.map((c) => `${String(c.id)} ${text(c.name).trim()}`)
+    lines.push(
+      `${counted(companies.length, 'developer')} removed here earlier, with ${under === 1 ? '1 row' : `${under} rows`} under ${companies.length === 1 ? 'it' : 'them'} in the file (${list(names)}): Merge does not add them back`,
+    )
+  }
+  const labels: Record<ChildTable, [string, string]> = {
+    people: ['person', 'people'],
+    projects: ['project', 'projects'],
+    software: ['tool', 'tools'],
+    sources: ['source', 'sources'],
+  }
+  for (const [table, rows] of tables) {
+    if (table === 'companies') continue
+    const ids = rows
+      .filter((r) => !out.has(String(r.id)) && !stored.get(table)?.has(String(r.id)))
+      .filter((r) => deletedIds.has(String(r.id)) || (table === 'people' && deletedKeys.has(keys.get(String(r.id)) ?? '')))
+      .map((r) => String(r.id))
+    if (!ids.length) continue
+    for (const id of ids) out.add(id)
+    const [one, many] = labels[table]
+    lines.push(`${counted(ids.length, one, many)} deleted here earlier (${list(ids)}): Merge does not add ${ids.length === 1 ? 'it' : 'them'} back`)
+  }
+  return { ids: out, lines }
+}
+
 export async function importData(
   db: Db,
   input: unknown,
@@ -1246,9 +1403,20 @@ export async function importData(
     const counts: ImportResult['counts'] = {}
 
     if (mode === 'replace') {
-      // The history outlives a Replace; the people it names do not.
-      await redactPeopleHistory(tx, 'all')
-      for (const t of ['interactions', 'software', 'sources', 'projects', 'people', 'companies']) await tx.query(`delete from ${t}`)
+      // The history outlives a Replace; the people it names do not. The rows
+      // go first and the history after: a delete waits for any open edit of a
+      // person or a contact, and the redaction, a later statement, then sees
+      // every such edit committed (docs/decisions/2026-12-14-import-integrity-follow-up.md).
+      let gone: { id: string; name: string }[] = []
+      for (const t of ['interactions', 'software', 'sources', 'projects', 'people', 'companies']) {
+        if (t === 'people') gone = await tx.query<{ id: string; name: string }>('delete from people returning id, name')
+        else await tx.query(`delete from ${t}`)
+      }
+      await redactPeopleHistory(tx, gone, 'all')
+      // What the file restores is no longer counted as deleted.
+      await tx.query(`delete from removed_ids where id in (select jsonb_array_elements_text($1::text::jsonb))`, [
+        JSON.stringify(tables.flatMap(([, rows]) => rows.map((r) => String(r.id)))),
+      ])
       for (const [table, rows] of tables) {
         counts[table] = { inserted: await insertRows(tx, table, rows, fieldsOf(table), actor), updated: 0, unchanged: 0 }
       }
@@ -1262,6 +1430,11 @@ export async function importData(
         conflicts.push(...mergeConflicts(table, rows, here))
       }
       if (conflicts.length) throw new HttpError(409, conflictMessage(conflicts))
+      // Rows deleted here are not added back, nor the rows under a removed
+      // developer, nor a deleted person under a new id at the same developer.
+      const removed = await removedInFile(tx, tables, stored)
+      skipped.push(...removed.lines)
+      for (const entry of tables) entry[1] = entry[1].filter((r) => !removed.ids.has(String(r.id)))
       for (const [table, rows] of tables) {
         const here = stored.get(table)!
         const fresh = rows.filter((r) => !here.has(String(r.id)))
@@ -1311,6 +1484,9 @@ export async function importData(
   })
 }
 
+// A backup is one read-only snapshot, so every row it holds can be restored:
+// a teammate's write committed while it is read is either all in it or not in
+// it at all (docs/decisions/2026-12-14-import-integrity-follow-up.md).
 export async function exportData(db: Db) {
   return db.tx(async (tx) => {
     const strip = (rows: Row[]) =>
@@ -1347,7 +1523,7 @@ export async function exportData(db: Db) {
       }),
       activity,
     }
-  })
+  }, { snapshot: true })
 }
 
 // ---------------------------------------------------------------- research files
@@ -1358,6 +1534,8 @@ export interface ResearchImportResult {
   skipped_duplicates: number
   // Rows with no name, title or tool: reported, never added.
   skipped_unnamed: number
+  // People deleted at that developer earlier (removed_ids): never added back.
+  skipped_deleted: number
 }
 
 // The keys a source is known by within its company: its link, and its title
@@ -1405,6 +1583,7 @@ export async function importResearch(db: Db, input: unknown, actor: string): Pro
       added: { people: 0, projects: 0, software: 0, sources: 0 },
       skipped_duplicates: 0,
       skipped_unnamed: 0,
+      skipped_deleted: 0,
     }
     // All id locks first, in a fixed order, so this cannot deadlock with Merge.
     await lockTables(tx, ID_TABLES)
@@ -1464,6 +1643,10 @@ export async function importResearch(db: Db, input: unknown, actor: string): Pro
         }
         if (have.people.has(k)) {
           result.skipped_duplicates++
+          continue
+        }
+        if (await personDeleted(tx, id, l.name)) {
+          result.skipped_deleted++
           continue
         }
         const pid = await nextId(tx, 'people')

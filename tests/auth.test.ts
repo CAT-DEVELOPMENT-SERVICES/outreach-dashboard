@@ -217,6 +217,7 @@ describe('auth', () => {
       const token = await auth.signSession('Alex')
       expect(await auth.verifySession(token)).toEqual({ name: 'Alex' })
     } finally {
+      ;(await import('@/lib/auth')).forgetStoredSessionKey()
       vi.doUnmock('@/lib/db')
       vi.resetModules()
       await db.close()

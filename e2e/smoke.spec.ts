@@ -174,7 +174,7 @@ test('outreach journey', async ({ page, browser }) => {
     await d.dismiss()
   })
   await drawer.getByRole('button', { name: 'Delete Test Person Three' }).click()
-  await expect.poll(() => question).toContain('Their name is also removed from the history.')
+  await expect.poll(() => question).toContain('Their name is also removed from the history. Imports do not add them back.')
   await expect(drawer.getByText('Test Person Three').first()).toBeVisible()
 
   // Personal contact details are refused with a readable message.
@@ -301,8 +301,11 @@ test('outreach journey', async ({ page, browser }) => {
   await removal.getByRole('button', { name: 'Remove developer' }).click()
   await expect(eps).toBeHidden()
   await expect(page.getByRole('button', { name: /Epsilon Edge/ })).toHaveCount(0)
+  // Its card has gone, so focus goes to the area it was in, not to the top of the page.
+  await expect(page.locator('[data-stage="need_to_contact"]')).toBeFocused()
   await expect(mateEps).toBeHidden({ timeout: 15_000 })
   await expect(mate.getByText('Epsilon Edge Europe was removed by E2e Tester, so its drawer closed.')).toBeVisible()
+  await expect(mate.locator('[data-stage="need_to_contact"]')).toBeFocused()
   await expect(mate.getByRole('button', { name: /Epsilon Edge/ })).toHaveCount(0, { timeout: 15_000 })
   expect(new URL(page.url()).searchParams.get('c')).toBeNull()
   expect(new URL(mate.url()).searchParams.get('c')).toBeNull()
@@ -342,6 +345,8 @@ test('outreach journey', async ({ page, browser }) => {
   await expect(history.getByText('moved from Need to contact to In conversation')).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(gamma).toBeHidden()
+  // Focus returns to its card, now in the area of its new stage.
+  await expect(page.locator('[data-stage="in_conversation"]').getByRole('button', { name: /Gamma Edge/ })).toBeFocused()
 
   // The removal is in the activity log under the developer's name.
   const views = page.getByRole('navigation', { name: 'Views' })

@@ -12,12 +12,22 @@ export { ConfigError }
 
 export type Row = Record<string, unknown>
 
+// snapshot: a read-only transaction in which every statement sees the same
+// committed data (REPEATABLE READ READ ONLY), for reads made of several
+// queries, such as a backup or the dashboard state. Ignored when the
+// transaction is nested in one already open.
+export interface TxOptions {
+  snapshot?: boolean
+}
+
 export interface Db {
   kind: 'postgres' | 'pglite'
   query<T = Row>(text: string, params?: unknown[]): Promise<T[]>
-  tx<T>(fn: (db: Db) => Promise<T>): Promise<T>
+  tx<T>(fn: (db: Db) => Promise<T>, opts?: TxOptions): Promise<T>
   close(): Promise<void>
 }
+
+const SNAPSHOT = 'isolation level repeatable read read only'
 
 // What this server instance last learnt about the database in the course of
 // its work: opening it, a query, or a signed-in health check. The public health
@@ -76,13 +86,13 @@ export function postgresDb(url: string): Db {
       noteDatabase('ok')
       return normalise<T>([...rows])
     },
-    async tx<T>(fn: (db: Db) => Promise<T>) {
+    async tx<T>(fn: (db: Db) => Promise<T>, opts: TxOptions = {}) {
       if ('savepoint' in s) return (await s.savepoint((inner) => fn(wrap(inner)))) as T
       // An error before fn runs is the connection or BEGIN failing; errors
       // from fn itself are the caller's and say nothing about the database.
       let began = false
       try {
-        return (await sql.begin((inner) => {
+        return (await sql.begin(opts.snapshot ? SNAPSHOT : '', (inner) => {
           began = true
           return fn(wrap(inner))
         })) as T
@@ -118,11 +128,14 @@ export async function pgliteDb(dataDir?: string): Promise<Db> {
       const res = await s.query<Row>(text, params)
       return normalise<T>(res.rows)
     },
-    async tx<T>(fn: (db: Db) => Promise<T>) {
+    async tx<T>(fn: (db: Db) => Promise<T>, opts: TxOptions = {}) {
       // PGlite has one connection and serialises transactions itself; nested
       // work runs inside the transaction already open.
       if (nested) return fn(wrap(s, true))
-      return pg.transaction((t) => fn(wrap(t, true)))
+      return pg.transaction(async (t) => {
+        if (opts.snapshot) await t.query(`set transaction ${SNAPSHOT}`)
+        return fn(wrap(t, true))
+      })
     },
     async close() {
       await pg.close()
