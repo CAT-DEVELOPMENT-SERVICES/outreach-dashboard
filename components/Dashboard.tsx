@@ -1,10 +1,10 @@
 'use client'
 
 import dynamic from 'next/dynamic'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import useSWR from 'swr'
 import { api, clockTime, liveLabel, today, useDashboard } from '@/lib/client'
-import { indexState, isOverdue, matchesSearch, splitList } from '@/lib/derive'
+import { indexState, isOverdue, matchesSearch, removedNotice, splitList } from '@/lib/derive'
 import type { StageId } from '@/lib/stages'
 import ActivityFeed from './ActivityFeed'
 import AddCompanyDialog from './AddCompanyDialog'
@@ -114,6 +114,34 @@ function Dashboard() {
 
   const open = useCallback((id: string) => setSelected(id), [])
   const company = selected && idx ? (idx.byId.get(selected) ?? null) : null
+
+  // The board as last refreshed, read by a drawer as it closes. A layout
+  // effect, so it is current before the cleanup of a drawer that a refresh
+  // took away runs.
+  const board = useRef(idx)
+  useLayoutEffect(() => {
+    board.current = idx
+  }, [idx])
+  const onBoard = useCallback((id: string) => !board.current || board.current.byId.has(id), [])
+
+  // The open developer as last seen. When a refresh no longer holds it, its
+  // drawer has gone with it: clear the selection and say why, unless this tab
+  // removed it. An id in the address that was never on the board is left alone.
+  const lastSeen = useRef<{ id: string; name: string } | null>(null)
+  const myName = me?.name ?? ''
+  useEffect(() => {
+    if (!selected || !idx || !state) return
+    const current = idx.byId.get(selected)
+    if (current) {
+      lastSeen.current = { id: current.id, name: current.name }
+      return
+    }
+    const seen = lastSeen.current
+    if (seen?.id !== selected) return
+    lastSeen.current = null
+    setSelected(null)
+    if (!actions.removedHere(selected)) toast(removedNotice(seen.name, selected, state.activity, myName), 'error')
+  }, [selected, idx, state, actions, toast, myName])
 
   async function signOut() {
     await fetch('/api/logout', { method: 'POST' })
@@ -267,6 +295,7 @@ function Dashboard() {
           user={me?.name ?? ''}
           todayIso={todayIso}
           onClose={() => setSelected(null)}
+          onBoard={onBoard}
         />
       )}
       {adding && (

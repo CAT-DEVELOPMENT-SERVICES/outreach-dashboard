@@ -4,7 +4,7 @@
 
 import { z } from 'zod'
 import type { Db, Row } from './db'
-import { contactDeleteEffects, sameNextStep } from './derive'
+import { contactDeleteEffects, removalSummary, sameNextStep } from './derive'
 import { guardRecord } from './guard'
 import {
   CompanyMatcher,
@@ -506,6 +506,10 @@ export async function deleteCompany(db: Db, id: string, input: unknown, actor: s
     // waits for a running import and holds the people lock before it redacts
     // the history (docs/decisions/2026-12-14-person-delete-waits-for-imports.md).
     await lockTables(tx, ID_TABLES)
+    // Its logged contacts before its row, the order the contact routes and
+    // Replace take them in, so an edit or delete of one of its contacts and the
+    // removal queue instead of deadlocking (docs/decisions/2026-12-14-remove-developer-follow-up.md).
+    await tx.query('select id from interactions where company_id = $1 order by id for update', [id])
     const company = await lockCompany(tx, id)
     const name = company.name.trim()
     if (confirm !== name) throw new HttpError(400, `To remove ${name}, type its name exactly as shown.`)
@@ -533,7 +537,7 @@ export async function deleteCompany(db: Db, id: string, input: unknown, actor: s
       entity: 'company',
       entityId: id,
       companyId: id,
-      summary: `removed ${name} (${id})${parts.length ? ` with ${listed(parts)}` : ''}`,
+      summary: `${removalSummary(name, id)}${parts.length ? ` with ${listed(parts)}` : ''}`,
       detail: { people: people.length, ...n },
     })
   })

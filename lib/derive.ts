@@ -1,7 +1,7 @@
 // Pure helpers shared by the views. No React here, so they are unit-tested.
 
 import { stageLabel } from './stages'
-import type { Company, DashboardState, Interaction, Person, Project, Software, Source } from './types'
+import type { Activity, Company, DashboardState, Interaction, Person, Project, Software, Source } from './types'
 
 export interface CompanyIndex {
   byId: Map<string, Company>
@@ -33,6 +33,52 @@ export function indexState(s: DashboardState): CompanyIndex {
     interactions: group(s.interactions),
     personById: new Map(s.people.map((p) => [p.id, p])),
   }
+}
+
+// ------------------------------------------------------- removed developers
+
+// The opening of the activity row a removal records, "removed Example Edge
+// (C012)". The feed reads the name back from it (removedDevelopers).
+const REMOVED = 'removed '
+const idMark = (id: string) => ` (${id})`
+
+export function removalSummary(name: string, id: string): string {
+  return `${REMOVED}${name}${idMark(id)}`
+}
+
+const isRemoval = (a: Activity) => a.action === 'delete' && a.entity === 'company'
+
+// Names of developers removed from the board, by id, read from the removal
+// rows among the given activity.
+export function removedDevelopers(activity: Activity[]): Map<string, string> {
+  const out = new Map<string, string>()
+  for (const a of activity) {
+    if (!isRemoval(a) || out.has(a.entity_id)) continue
+    const end = a.summary.lastIndexOf(idMark(a.entity_id))
+    if (a.summary.startsWith(REMOVED) && end > REMOVED.length) out.set(a.entity_id, a.summary.slice(REMOVED.length, end))
+  }
+  return out
+}
+
+// The line an activity row shows for its developer once it has left the
+// board: its name and id when the feed holds its removal, else its id alone
+// (a developer gone in a Replace, which records no removal row). Null when the
+// row is about no developer, its developer is still on the board, or it is the
+// removal row itself, whose summary names it.
+export function goneDeveloperLabel(a: Activity, idx: Pick<CompanyIndex, 'byId'>, removed: Map<string, string>): string | null {
+  if (!a.company_id || idx.byId.has(a.company_id) || isRemoval(a)) return null
+  const name = removed.get(a.company_id)
+  return name ? `${name} (${a.company_id}), removed` : `${a.company_id}, no longer on the board`
+}
+
+// What the dashboard says when the developer whose drawer is open leaves the
+// board in a refresh: who removed it, from its removal row, and that the
+// drawer closed with it.
+export function removedNotice(name: string, id: string, activity: Activity[], me: string): string {
+  const row = activity.find((a) => isRemoval(a) && a.entity_id === id)
+  if (!row) return `${name} is no longer on the board, so its drawer closed.`
+  if (me && row.actor === me) return `${name} was removed in another window, so its drawer closed.`
+  return `${name} was removed by ${row.actor}, so its drawer closed.`
 }
 
 // Markets are stored as one text field, separated by semicolons or commas.

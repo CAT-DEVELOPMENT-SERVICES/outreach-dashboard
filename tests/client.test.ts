@@ -119,9 +119,13 @@ describe('removing a developer (ux-6)', () => {
     await tick()
     expect(pending[0]).toMatchObject({ method: 'DELETE', url: '/api/companies/C002', body: { confirm: 'Beta Test' } })
     expect(shown().map(([id]) => id)).toEqual(['C001', 'C002'])
+    expect(actions.removedHere('C002')).toBe(false)
     pending[0].answer()
     await removal
     expect(shown().map(([id]) => id)).toEqual(['C001'])
+    // So the dashboard closes its drawer without a notice (rev-3).
+    expect(actions.removedHere('C002')).toBe(true)
+    expect(actions.removedHere('C001')).toBe(false)
   })
 
   it('keeps the developer when the server refuses', async () => {
@@ -131,6 +135,7 @@ describe('removing a developer (ux-6)', () => {
     pending[0].answer(400)
     await expect(removal).rejects.toThrow('Refused.')
     expect(shown().map(([id]) => id)).toEqual(['C001', 'C002'])
+    expect(actions.removedHere('C002')).toBe(false)
   })
 })
 

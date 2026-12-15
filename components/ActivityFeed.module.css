@@ -116,6 +116,12 @@
   text-decoration: underline;
 }
 
+/* A developer no longer on the board: named, not a link. */
+.gone {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+
 .time {
   font-size: var(--fs-xs);
   color: var(--muted);

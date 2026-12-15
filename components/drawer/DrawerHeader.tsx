@@ -18,12 +18,13 @@ interface Props {
   headingId: string
   headingRef: Ref<HTMLHeadingElement>
   onClose: () => void
+  onBoard: (id: string) => boolean
 }
 
-export default function DrawerHeader({ company, actions, user, headingId, headingRef, onClose }: Props) {
+export default function DrawerHeader({ company, actions, user, headingId, headingRef, onClose, onBoard }: Props) {
   const run = useRun()
   const stageId = useId()
-  const stage = useStageChoice(company, (next) => void run(() => actions.updateCompany(company.id, { stage: next })))
+  const stage = useStageChoice(company, onBoard, (next) => void run(() => actions.updateCompany(company.id, { stage: next })))
 
   return (
     <>
@@ -86,16 +87,18 @@ export default function DrawerHeader({ company, actions, user, headingId, headin
 }
 
 // Holds a keyboard choice of stage until it is final (stageChoice.ts).
-function useStageChoice(company: Company, save: (stage: StageId) => void) {
+function useStageChoice(company: Company, onBoard: (id: string) => boolean, save: (stage: StageId) => void) {
   const [pending, setPending] = useState<StageId | null>(null)
-  const latest = useRef({ stage: company.stage, save })
+  const latest = useRef({ stage: company.stage, save, onBoard })
   useEffect(() => {
-    latest.current = { stage: company.stage, save }
+    latest.current = { stage: company.stage, save, onBoard }
   })
   const [choice] = useState(() =>
     stageChoice<StageId>({ stored: () => latest.current.stage, save: (next) => latest.current.save(next), show: setPending }),
   )
-  // A choice still waiting when the drawer closes is saved, not lost.
-  useEffect(() => () => choice.flush(), [choice])
+  // A choice still waiting when the drawer closes is saved, not lost, unless
+  // the drawer closed because the developer left the board.
+  const id = company.id
+  useEffect(() => () => (latest.current.onBoard(id) ? choice.flush() : choice.discard()), [choice, id])
   return { value: (pending ?? company.stage) as StageId, choice }
 }

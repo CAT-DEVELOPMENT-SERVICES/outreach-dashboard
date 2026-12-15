@@ -17,7 +17,7 @@ import {
 } from '@/lib/repo'
 import { SCHEMA_VERSION, ensureSchema, storedSchemaVersion } from '@/lib/schema'
 import type { Interaction } from '@/lib/types'
-import { freshDb, onPostgres, sampleFile } from './helpers'
+import { freshDb, onPostgres, recording, sampleFile } from './helpers'
 
 // History of people, a logged contact's follow-on changes to its company, the
 // data version and the schema check. Tests marked "two connections" hold one
@@ -469,21 +469,6 @@ describe('data version (data-6)', () => {
 })
 
 // Records every statement, and can fail chosen ones.
-function recording(inner: Db, log: string[], fail?: (sql: string) => unknown): Db {
-  const wrap = (d: Db): Db => ({
-    kind: d.kind,
-    async query<T>(text: string, params?: unknown[]) {
-      log.push(text)
-      const err = fail?.(text)
-      if (err) throw err
-      return d.query<T>(text, params)
-    },
-    tx: <T,>(fn: (x: Db) => Promise<T>) => d.tx((x) => fn(wrap(x))),
-    close: () => d.close(),
-  })
-  return wrap(inner)
-}
-
 const DDL = /\b(create|alter|drop)\b/i
 const attempts = (log: string[]) => log.filter((q) => q.includes('pg_advisory_xact_lock(724501)')).length
 // Fails the first DDL statement of each attempt with the given codes, in turn.

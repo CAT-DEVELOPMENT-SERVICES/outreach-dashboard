@@ -5,7 +5,8 @@
 // right-hand panel: focus moves in when it opens and stays inside; it closes on
 // Escape, the Close button and a backdrop click, each time after asking if an
 // add or edit form holds unsaved input. Fields that save on blur are flushed
-// before it closes.
+// before it closes. When a teammate removes the developer, the dashboard
+// closes the drawer and says so; nothing waiting in it is sent.
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
@@ -31,6 +32,9 @@ export interface CompanyDrawerProps {
   user: string
   todayIso: string
   onClose: () => void
+  // Whether a developer is on the board as last refreshed, read as the drawer
+  // closes.
+  onBoard: (id: string) => boolean
 }
 
 type TabId = 'overview' | 'people' | 'projects' | 'software' | 'outreach' | 'sources' | 'history'
@@ -180,6 +184,7 @@ export default function CompanyDrawer(props: CompanyDrawerProps) {
             headingId={headingId}
             headingRef={headingRef}
             onClose={requestClose}
+            onBoard={props.onBoard}
           />
           <div className="subtabs" role="tablist" aria-label="Company details" onKeyDown={onTabKey}>
             {tabs.map((t) => (

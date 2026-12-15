@@ -2,10 +2,12 @@
 
 // Activity view: the team's latest changes (newest first, as the server sends
 // them), grouped by local day. Chips filter by kind of change. A company still
-// on the board can be opened from its entry. Relative times refresh each minute;
-// an entry newer than the last tick reads "just now".
+// on the board can be opened from its entry; one removed since is named with
+// its id, since most summaries do not name it. Relative times refresh each
+// minute; an entry newer than the last tick reads "just now".
 
 import { useEffect, useMemo, useState } from 'react'
+import { goneDeveloperLabel, removedDevelopers } from '@/lib/derive'
 import type { CompanyIndex } from '@/lib/derive'
 import type { Activity } from '@/lib/types'
 import styles from './ActivityFeed.module.css'
@@ -76,6 +78,8 @@ export default function ActivityFeed(props: ActivityFeedProps) {
     return m
   }, [activity])
 
+  const removed = useMemo(() => removedDevelopers(activity), [activity])
+
   const groups = useMemo(() => {
     const m = new Map<string, Activity[]>()
     for (const a of activity) {
@@ -117,6 +121,7 @@ export default function ActivityFeed(props: ActivityFeedProps) {
             <ul className={`card ${styles.list}`}>
               {entries.map((a) => {
                 const company = a.company_id ? idx.byId.get(a.company_id) : undefined
+                const gone = goneDeveloperLabel(a, idx, removed)
                 return (
                   <li key={a.id} className={styles.entry}>
                     <span className={styles.avatar} aria-hidden>
@@ -138,6 +143,7 @@ export default function ActivityFeed(props: ActivityFeedProps) {
                           </button>
                         </div>
                       )}
+                      {gone && <div className={`${styles.company} ${styles.gone}`}>{gone}</div>}
                     </div>
                     <time className={styles.time} dateTime={a.at} title={exactTime(a.at)}>
                       {timeAgo(a.at, now)}

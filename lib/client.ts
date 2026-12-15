@@ -61,6 +61,8 @@ export interface DashboardActions {
   createCompany: (input: Partial<Company> & { name: string }) => Promise<Company>
   // `confirm` is the developer's name, typed again by the user.
   deleteCompany: (id: string, confirm: string) => Promise<void>
+  // Whether this tab removed the developer, as opposed to a teammate.
+  removedHere: (id: string) => boolean
   createRecord: <T = unknown>(table: ChildTable, input: Record<string, unknown>) => Promise<T>
   updateRecord: <T = unknown>(table: ChildTable, id: string, patch: Record<string, unknown>) => Promise<T>
   deleteRecord: (table: ChildTable, id: string) => Promise<void>
@@ -122,8 +124,11 @@ export function dashboardActions(mutate: KeyedMutator<DashboardState>): Dashboar
     )
     return result as Company
   }
+  const removed = new Set<string>()
   const deleteCompany = async (id: string, confirm: string) => {
     await api('DELETE', `/api/companies/${encodeURIComponent(id)}`, { confirm })
+    // Known before the board drops it, so its drawer closes without a notice.
+    removed.add(id)
     // Gone from the board at once; the refetch then brings the server copy.
     await mutate((cur) => (cur ? { ...cur, companies: cur.companies.filter((c) => c.id !== id) } : cur), { revalidate: true })
   }
@@ -133,6 +138,7 @@ export function dashboardActions(mutate: KeyedMutator<DashboardState>): Dashboar
     moveCompany: (id, stage) => updateCompany(id, { stage }),
     createCompany: (input) => after(api<Company>('POST', '/api/companies', input)),
     deleteCompany,
+    removedHere: (id) => removed.has(id),
     createRecord: (table, input) => after(api('POST', `/api/records/${table}`, input)),
     updateRecord: (table, id, patch) => after(api('PATCH', `/api/records/${table}/${encodeURIComponent(id)}`, patch)),
     deleteRecord: (table, id) => after(api<void>('DELETE', `/api/records/${table}/${encodeURIComponent(id)}`)).then(() => undefined),

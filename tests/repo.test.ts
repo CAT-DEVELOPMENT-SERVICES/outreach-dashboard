@@ -19,7 +19,7 @@ import {
   updateInteraction,
 } from '@/lib/repo'
 import { ensureSchema } from '@/lib/schema'
-import { freshDb, sampleFile } from './helpers'
+import { freshDb, onPostgres, recording, sampleFile } from './helpers'
 
 let db: Db
 beforeEach(async () => {
@@ -660,4 +660,82 @@ describe('rename and remove a developer (ux-6)', () => {
     const c = await createCompany(db, { name: 'Beta Campus' }, 'A')
     expect(c.id).toBe('C003')
   })
+
+  it('locks the developer\'s logged contacts before its row, as the contact routes do (rev-1)', async () => {
+    await createInteraction(db, { company_id: 'C001', date: '2026-12-14', channel: 'Email', direction: 'Outbound' }, 'A')
+    const log: string[] = []
+    await deleteCompany(recording(db, log), 'C001', { confirm: 'Alpha Data Centres' }, 'B')
+    const contacts = log.findIndex((q) => /from interactions where company_id = \$1 order by id for update/.test(q))
+    const row = log.findIndex((q) => /from companies where id = \$1 for update/.test(q))
+    const lastTableLock = log.findLastIndex((q) => q.startsWith('select pg_advisory_xact_lock'))
+    expect(contacts).toBeGreaterThan(lastTableLock)
+    expect(row).toBeGreaterThan(contacts)
+    // The contact routes: the contact first, then its developer.
+    const i = await createInteraction(db, { company_id: 'C002', date: '2026-12-14', channel: 'Email', direction: 'Outbound' }, 'A')
+    for (const run of [
+      (d: Db) => updateInteraction(d, i.id, { summary: 'Edited' }, 'A'),
+      (d: Db) => deleteInteraction(d, i.id, 'A'),
+    ]) {
+      const route: string[] = []
+      await run(recording(db, route))
+      const contact = route.findIndex((q) => /interactions where id = \$1/.test(q))
+      expect(contact).toBeGreaterThanOrEqual(0)
+      expect(route.findIndex((q) => /from companies where id = \$1 for update/.test(q))).toBeGreaterThan(contact)
+    }
+  })
+
+  // Two connections: one transaction waits while another runs, so these need a
+  // Postgres server (TEST_DATABASE_URL); PGlite queues every query behind an
+  // open transaction. A third transaction holds the developer's row for a
+  // moment, as a contact being logged does, so the removal and an edit or
+  // delete of one of its contacts are both waiting when it ends (rev-1).
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+  const settle = (p: Promise<unknown>) =>
+    p.then(
+      () => 'ok',
+      (e: { status?: number; code?: string }) => `failed ${e.status ?? e.code ?? ''}`,
+    )
+  async function race(first: 'removal' | 'contact', kind: 'update' | 'delete') {
+    const i = await createInteraction(db, { company_id: 'C001', date: '2026-12-14', channel: 'Email', direction: 'Outbound' }, 'A')
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    let held!: () => void
+    const holding = new Promise<void>((r) => (held = r))
+    const holder = db.tx(async (tx) => {
+      await tx.query(`select 1 from companies where id = 'C001' for update`)
+      held()
+      await gate
+    })
+    try {
+      await holding
+      const removal = () => settle(deleteCompany(db, 'C001', { confirm: 'Alpha Data Centres' }, 'B'))
+      const contact = () => settle(kind === 'update' ? updateInteraction(db, i.id, { summary: 'Edited' }, 'A') : deleteInteraction(db, i.id, 'A'))
+      const a = first === 'removal' ? removal() : contact()
+      await sleep(300)
+      const b = first === 'removal' ? contact() : removal()
+      await sleep(300)
+      release()
+      await holder
+      const [x, y] = await Promise.all([a, b])
+      return first === 'removal' ? { removal: x, contact: y } : { removal: y, contact: x }
+    } finally {
+      release()
+    }
+  }
+
+  for (const kind of ['update', 'delete'] as const) {
+    it.skipIf(!onPostgres)(`a removal waiting for the developer, then a contact ${kind}, queue instead of deadlocking, two connections`, async () => {
+      // The removal holds the developer's contacts before its row, so the
+      // contact route waits for it and then finds its contact gone.
+      expect(await race('removal', kind)).toEqual({ removal: 'ok', contact: 'failed 404' })
+      expect((await getState(db)).companies.map((c) => c.id)).toEqual(['C002'])
+    })
+
+    it.skipIf(!onPostgres)(`a contact ${kind} waiting for the developer, then a removal, both succeed, two connections`, async () => {
+      expect(await race('contact', kind)).toEqual({ removal: 'ok', contact: 'ok' })
+      const s = await getState(db)
+      expect(s.companies.map((c) => c.id)).toEqual(['C002'])
+      expect(s.interactions).toEqual([])
+    })
+  }
 })

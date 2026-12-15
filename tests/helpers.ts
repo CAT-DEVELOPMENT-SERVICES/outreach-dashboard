@@ -39,6 +39,23 @@ export async function freshDb(opts: { schema?: boolean } = {}): Promise<Db> {
   return db
 }
 
+// A database that writes the text of every query it runs to log, inside
+// transactions too, and throws what fail returns for a query, if anything.
+export function recording(inner: Db, log: string[], fail?: (sql: string) => unknown): Db {
+  const wrap = (d: Db): Db => ({
+    kind: d.kind,
+    async query<T>(text: string, params?: unknown[]) {
+      log.push(text)
+      const err = fail?.(text)
+      if (err) throw err
+      return d.query<T>(text, params)
+    },
+    tx: <T,>(fn: (x: Db) => Promise<T>) => d.tx((x) => fn(wrap(x))),
+    close: () => d.close(),
+  })
+  return wrap(inner)
+}
+
 export function sampleFile() {
   return {
     format: 'cat-outreach-dashboard',

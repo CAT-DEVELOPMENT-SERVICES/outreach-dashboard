@@ -276,6 +276,21 @@ test('outreach journey', async ({ page, browser }) => {
   await expect(eps.getByRole('heading', { level: 2 })).toHaveText('Epsilon Edge Europe')
   await expect(page.locator('[data-stage="need_to_contact"]').getByRole('button', { name: /Epsilon Edge Europe/ })).toBeVisible()
 
+  // The teammate has it open, with an owner typed but not saved, when it is
+  // removed: the drawer closes and says why, sends nothing and asks nothing.
+  await mate.getByRole('button', { name: /Epsilon Edge Europe/ }).first().click()
+  const mateEps = mate.getByRole('dialog', { name: /Epsilon Edge Europe/ })
+  await mateEps.getByLabel('Owner', { exact: true }).fill('Draft owner')
+  const mateWrites: string[] = []
+  mate.on('request', (r) => {
+    if (r.method() !== 'GET' && r.url().includes('/api/')) mateWrites.push(`${r.method()} ${r.url()}`)
+  })
+  const mateQuestions: string[] = []
+  mate.on('dialog', async (d) => {
+    mateQuestions.push(d.message())
+    await d.dismiss()
+  })
+
   // Remove it: the button waits for the exact name.
   await eps.getByRole('button', { name: 'Remove developer' }).click()
   const removal = eps.getByRole('form', { name: 'Remove developer' })
@@ -286,8 +301,16 @@ test('outreach journey', async ({ page, browser }) => {
   await removal.getByRole('button', { name: 'Remove developer' }).click()
   await expect(eps).toBeHidden()
   await expect(page.getByRole('button', { name: /Epsilon Edge/ })).toHaveCount(0)
+  await expect(mateEps).toBeHidden({ timeout: 15_000 })
+  await expect(mate.getByText('Epsilon Edge Europe was removed by E2e Tester, so its drawer closed.')).toBeVisible()
   await expect(mate.getByRole('button', { name: /Epsilon Edge/ })).toHaveCount(0, { timeout: 15_000 })
   expect(new URL(page.url()).searchParams.get('c')).toBeNull()
+  expect(new URL(mate.url()).searchParams.get('c')).toBeNull()
+  // This tab removed it: no notice about a teammate here.
+  await expect(page.getByText(/so its drawer closed/)).toHaveCount(0)
+  await mate.waitForTimeout(1000)
+  expect(mateWrites).toEqual([])
+  expect(mateQuestions).toEqual([])
 
   // The server checks the typed name and the id too, and only for a signed-in user.
   const wrongName = await page.request.delete('/api/companies/C001', { data: { confirm: 'alpha data centres' } })
@@ -325,6 +348,10 @@ test('outreach journey', async ({ page, browser }) => {
   await views.getByRole('button', { name: 'Activity' }).click()
   await expect(views.getByRole('button', { name: 'Activity' })).toHaveAttribute('aria-current', 'page')
   await expect(page.getByText(/removed Epsilon Edge Europe \(C\d+\) with 1 logged contact$/)).toBeVisible()
+  // Its earlier rows, most of which do not name it, say which developer they were about.
+  const renamed = page.getByRole('listitem').filter({ hasText: 'edited name' })
+  await expect(renamed).toHaveCount(1)
+  await expect(renamed).toContainText(/Epsilon Edge Europe \(C\d+\), removed/)
 
   // Graph renders a canvas.
   await views.getByRole('button', { name: 'Graph' }).click()

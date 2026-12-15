@@ -61,6 +61,17 @@ describe('stage choice', () => {
     expect(saved).toEqual(['follow_up'])
   })
 
+  it('drops a waiting choice when the developer has left the board, and sends nothing later (rev-3)', () => {
+    const { choice, saved, shown } = setup()
+    choice.key()
+    choice.change('follow_up')
+    choice.discard()
+    expect(shown.at(-1)).toBeNull()
+    vi.advanceTimersByTime(STAGE_SAVE_DELAY_MS * 3)
+    choice.flush()
+    expect(saved).toEqual([])
+  })
+
   it('sends nothing when the keys come back to the stored stage, or on a blur with nothing waiting', () => {
     const { choice, saved, shown } = setup('contacted')
     choice.flush()

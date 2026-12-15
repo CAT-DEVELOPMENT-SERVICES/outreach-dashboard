@@ -3,8 +3,9 @@
 // change made with the keyboard is held and saved once no further change comes
 // for STAGE_SAVE_DELAY_MS, or at once when the select loses focus or the drawer
 // closes. A change made with the pointer saves at once. Only the last value is
-// sent, and nothing when it is the stage already stored. Plain TypeScript, no
-// React, so the timing is tested in tests/stage-choice.test.ts.
+// sent, and nothing when it is the stage already stored, nor when the developer
+// has left the board. Plain TypeScript, no React, so the timing is tested in
+// tests/stage-choice.test.ts.
 
 export const STAGE_SAVE_DELAY_MS = 600
 
@@ -16,6 +17,8 @@ export interface StageChoice<T> {
   change(next: T): void
   // Blur or close: a waiting choice saves now.
   flush(): void
+  // The developer left the board: a waiting choice is dropped, never sent.
+  discard(): void
 }
 
 export function stageChoice<T>(opts: {
@@ -60,5 +63,10 @@ export function stageChoice<T>(opts: {
       else timer = setTimeout(commit, delay)
     },
     flush: commit,
+    discard: () => {
+      stop()
+      if (waiting !== null) opts.show(null)
+      waiting = null
+    },
   }
 }
