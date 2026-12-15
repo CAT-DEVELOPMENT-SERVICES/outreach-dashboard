@@ -20,6 +20,17 @@ Any Claude session (or a person) can produce the file by following the brief bel
 
 The initial load of 14 Dec 2026 (the developers in Cat Development's market model) was produced the same way: every operator and planning applicant in the model's ten markets was screened, the new developers were researched with this brief, and a skeptic checked a sample of each batch.
 
+## 3. Topping up developers already on the dashboard
+
+Because an import only adds, a top-up pass works in two parts (first run 15 Dec 2026, with Firecrawl search and scrape as the only web tools):
+
+- **Research file of additions.** For each developer, give the researcher what the dashboard already holds (people, projects, tools, recorded gaps) and ask only for what is missing: senior people up to six, software evidence, projects from the last two years, and gaps that can now be closed. "company" and "website" stay exactly as on the dashboard so the import matches them. Load it like any research file; it should report 0 developers created.
+- **Corrections list for a person.** Anything that changes a held record (a person who has left, a new title, ownership, a project's status, capacity or date, a renamed or bankrupt company) goes in a separate list with the held value, the new value, the source and its date. The import cannot apply these; a teammate enters them by hand in the developer's drawer, starting with company status and people who have left.
+
+Before loading either file, check it against the dashboard copy it was built from: a developer renamed on the dashboard since then will not match by name, and a website field holding two addresses matches by name only.
+
+Developers outside Cat Development's modelled markets can be added too: set `"markets"` to, for example, `"UAE (not modelled)"`, so the team can see the dashboard holds no market data behind them.
+
 ## Research brief
 
 Collect evidenced facts for the internal outreach dashboard of Cat Development, a company that sells data centre market intelligence (site, land, grid and permitting intelligence) to data centre developers. If Cat Development's market model holds facilities or planning records for the company, use them as leads and as evidence, and check them against public sources where you can.
