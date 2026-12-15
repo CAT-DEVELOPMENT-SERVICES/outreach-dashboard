@@ -1,7 +1,8 @@
 'use client'
 
 // Add a company by hand. A modal dialog: focus starts on the name field, Tab
-// stays inside, Escape or Cancel closes and focus returns to where it was.
+// stays inside, Escape or Cancel closes (asking first once anything is typed or
+// chosen) and focus returns to where it was.
 // Empty fields are not sent. The server checks duplicates and refuses personal
 // contact details; its message is shown in the dialog as it comes.
 
@@ -38,6 +39,11 @@ const EMPTY: FormState = {
 
 const WEBSITE = /^https?:\/\/\S+$/i
 
+// True once any field differs from the empty form.
+function formChanged(form: FormState): boolean {
+  return (Object.keys(EMPTY) as (keyof FormState)[]).some((k) => form[k] !== EMPTY[k])
+}
+
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
@@ -52,15 +58,20 @@ export default function AddCompanyDialog(props: AddCompanyDialogProps) {
   const dialogRef = useRef<HTMLDivElement>(null)
   const nameRef = useRef<HTMLInputElement>(null)
   const websiteRef = useRef<HTMLInputElement>(null)
-  const closeRef = useRef(onClose)
   const [form, setForm] = useState<FormState>(EMPTY)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [fieldErrors, setFieldErrors] = useState<{ name?: string; website?: string }>({})
 
+  // Escape and Cancel close, after asking when the form holds input.
+  function requestClose() {
+    if (formChanged(form) && !window.confirm('This form has unsaved input. Close and discard it?')) return
+    onClose()
+  }
+  const closeRef = useRef(requestClose)
   useEffect(() => {
-    closeRef.current = onClose
-  }, [onClose])
+    closeRef.current = requestClose
+  })
 
   // Focus goes to the name field on open and back to where it was on close.
   useEffect(() => {
@@ -343,7 +354,7 @@ export default function AddCompanyDialog(props: AddCompanyDialogProps) {
           )}
 
           <div className={styles.actions}>
-            <button type="button" className="btn" onClick={onClose}>
+            <button type="button" className="btn" onClick={requestClose}>
               Cancel
             </button>
             <button type="submit" className="btn btn-primary" disabled={saving}>

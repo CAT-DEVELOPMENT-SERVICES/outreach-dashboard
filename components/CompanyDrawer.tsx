@@ -3,9 +3,9 @@
 // Company detail drawer: everything known about one developer (research,
 // people, projects, software, sources) and the team's outreach log. A modal
 // right-hand panel: focus moves in when it opens and stays inside; it closes on
-// Escape and on the Close button at once, and on a backdrop click (the usual
-// accidental close) after asking if an add or edit form holds unsaved input.
-// Fields that save on blur are flushed before it closes.
+// Escape, the Close button and a backdrop click, each time after asking if an
+// add or edit form holds unsaved input. Fields that save on blur are flushed
+// before it closes.
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
@@ -84,7 +84,8 @@ export default function CompanyDrawer(props: CompanyDrawerProps) {
     onClose()
   }, [onClose])
 
-  function closeFromBackdrop() {
+  // Every way of closing asks first when a form holds unsaved input.
+  const requestClose = useCallback(() => {
     if (
       drawerRef.current?.querySelector('[data-dirty="true"]') &&
       !window.confirm('A form in this drawer has unsaved input. Close and discard it?')
@@ -92,7 +93,7 @@ export default function CompanyDrawer(props: CompanyDrawerProps) {
       return
     }
     close()
-  }
+  }, [close])
 
   // Focus moves to the company name on open and back to where it was on close.
   useEffect(() => {
@@ -112,7 +113,7 @@ export default function CompanyDrawer(props: CompanyDrawerProps) {
       if (target && !root.contains(target) && target !== document.body) return
       if (e.key === 'Escape' && !e.isComposing && !e.defaultPrevented) {
         e.preventDefault()
-        close()
+        requestClose()
         return
       }
       if (e.key !== 'Tab') return
@@ -135,7 +136,7 @@ export default function CompanyDrawer(props: CompanyDrawerProps) {
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [close])
+  }, [requestClose])
 
   function select(id: TabId, focus = false) {
     setTab(id)
@@ -163,11 +164,13 @@ export default function CompanyDrawer(props: CompanyDrawerProps) {
     actions: props.actions,
     user: props.user,
     todayIso: props.todayIso,
+    // After a removal the company is gone: close without asking.
+    onRemoved: onClose,
   }
 
   return (
     <>
-      <div className="drawer-backdrop" onClick={closeFromBackdrop} aria-hidden="true" />
+      <div className="drawer-backdrop" onClick={requestClose} aria-hidden="true" />
       <aside ref={drawerRef} className="drawer" role="dialog" aria-modal="true" aria-labelledby={headingId} tabIndex={-1}>
         <div className="drawer-head">
           <DrawerHeader
@@ -176,7 +179,7 @@ export default function CompanyDrawer(props: CompanyDrawerProps) {
             user={props.user}
             headingId={headingId}
             headingRef={headingRef}
-            onClose={close}
+            onClose={requestClose}
           />
           <div className="subtabs" role="tablist" aria-label="Company details" onKeyDown={onTabKey}>
             {tabs.map((t) => (

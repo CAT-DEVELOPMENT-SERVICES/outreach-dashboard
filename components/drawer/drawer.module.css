@@ -207,6 +207,9 @@ dl.kvCompact {
 .flush {
   margin: 0;
 }
+.dangerCard {
+  border-color: #f1c4bf;
+}
 
 /* Overdue next step */
 .overdueText {

@@ -6,9 +6,9 @@ Private web app, for @catdev.org work emails with the team password, where the C
 - **Graph**: a knowledge graph with Cat Development at the centre. A line from the centre to a company means we have contacted it; the thicker the line, the more contacts logged. Layers add people, markets and software tools.
 - **List**: the same companies as a sortable table, with a CSV download.
 - **Activity**: who changed what, live.
-- **Company drawer** (click any company): overview and next step, organisation contact route, senior people, completed and pipeline projects (capacity always with its power basis), software evidence, sources, the outreach log and the change history.
+- **Company drawer** (click any company): overview and next step, organisation contact route, senior people, completed and pipeline projects (capacity always with its power basis), software evidence, sources, the outreach log and the change history. Escape, Close or a click beside the drawer asks first when a form in it holds unsaved input. The Stage select saves a keyboard choice once you stop on a stage for 0.6 seconds or leave the field, and a mouse choice at once.
 
-Everyone sees each other's changes within about four seconds. Every change records the name of the person who made it, taken from their work email (jane.doe@catdev.org shows as Jane Doe).
+Everyone sees each other's changes within about four seconds. The top bar says Live while that works, and "Offline, last updated 10:42" when the server cannot be reached; the dashboard keeps trying and returns to Live by itself. Every change records the name of the person who made it, taken from their work email (jane.doe@catdev.org shows as Jane Doe).
 
 ## What it stores, and what it never stores
 
@@ -42,7 +42,8 @@ Then **load the starting file**: sign in, Import / export, choose the starting f
 - **Restore** a backup: Import / export, choose the backup, Replace everything, type REPLACE.
 - **Refresh research** later: to add developers or top up known ones, import a research file (`docs/research.md`); it matches developers by name or website and gives new rows fresh ids. Merge of a dashboard file suits files that keep this dashboard's ids. It adds missing rows and updates research fields the file gives a value for. It never clears a value, fills website and contact route only where empty, never renames a developer or moves a row to another one, and never touches stages, owners, next steps, notes, title checks or logged contacts. If an id in the file belongs to a different developer or record here, it refuses the whole file and changes nothing (`docs/decisions/2026-12-14-merge-import-rules.md`). A developer's id must come with the same name (a shared website is not enough), so one developer renamed in the app, or one person's or project's name or tool edited beyond case, accents and punctuation, refuses the whole file until the file is corrected or those rows get new ids. A source matches by its link or its title, so correcting one of the two is fine.
 - **Change the password**: change `TEAM_PASSWORD` in Vercel and redeploy. Everyone is signed out. Do this when someone leaves the team.
-- **Add developers**: one at a time with Add developer, several at once with a research file (format and brief in `docs/research.md`). Both refuse or match a developer already on the board under the same name (case, accents and legal suffixes ignored, in any script) or website, and a website edited in the drawer may not be another developer's either. Ids (C001, P001 and so on) are never given out twice, even after a delete.
+- **Add developers**: one at a time with Add developer, several at once with a research file (format and brief in `docs/research.md`). Both refuse or match a developer already on the board under the same name (case, accents and legal suffixes ignored, in any script) or website, and a website or name edited in the drawer may not be another developer's either. Ids (C001, P001 and so on) are never given out twice, even after a delete.
+- **Rename or remove a developer**: in its drawer, Overview, Edit corrects the name. Remove developer, at the bottom of Overview, asks you to type the name exactly as shown, then deletes the developer with its people, projects, software, sources and logged contacts, erases its people from the history as a person delete does, and records one activity entry naming the developer. It cannot be undone in the app; restore a backup if needed (`docs/decisions/2026-12-14-rename-and-remove-developer.md`).
 - **Change the stages**: edit `lib/stages.ts`. Labels and colours can change freely; renaming a stage id needs a data migration.
 
 ### Running costs and limits to know
@@ -95,7 +96,7 @@ SEED_FILE=/path/to/outreach-seed.json npm run check:seed
 npm run test:e2e
 ```
 
-(builds the app and drives it in Chromium: sign in, import, drag, log a contact, graph, live update between two users)
+(builds the app and drives it in Chromium: sign in, import, drag, log a contact, rename and remove a developer, graph, live update between two users, the offline indicator)
 
 ## Layout
 

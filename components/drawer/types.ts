@@ -10,4 +10,6 @@ export interface TabProps {
   actions: DashboardActions
   user: string
   todayIso: string
+  // Closes the drawer once its company has been removed.
+  onRemoved: () => void
 }

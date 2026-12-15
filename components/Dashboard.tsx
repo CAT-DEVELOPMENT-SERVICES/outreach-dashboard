@@ -3,7 +3,7 @@
 import dynamic from 'next/dynamic'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import useSWR from 'swr'
-import { api, today, useDashboard } from '@/lib/client'
+import { api, clockTime, liveLabel, today, useDashboard } from '@/lib/client'
 import { indexState, isOverdue, matchesSearch, splitList } from '@/lib/derive'
 import type { StageId } from '@/lib/stages'
 import ActivityFeed from './ActivityFeed'
@@ -61,7 +61,7 @@ export default function DashboardPage() {
 
 function Dashboard() {
   const toast = useToast()
-  const { state, error, isLoading, actions } = useDashboard()
+  const { state, error, isLoading, live, actions } = useDashboard()
   const { data: me } = useSWR<{ name: string }>('/api/me', (u: string) => api<{ name: string }>('GET', u))
   const [view, setView] = useState<View>('board')
   const [selected, setSelected] = useState<string | null>(null)
@@ -131,13 +131,13 @@ function Dashboard() {
           </span>
           <span>Outreach</span>
         </div>
-        <nav className="tabs" role="tablist" aria-label="Views">
+        <nav className="tabs" aria-label="Views">
           {VIEWS.map((v) => (
             <button
               key={v.id}
-              role="tab"
+              type="button"
               className="tab"
-              aria-selected={view === v.id}
+              aria-current={view === v.id ? 'page' : undefined}
               onClick={() => setView(v.id)}
             >
               {v.label}
@@ -153,9 +153,17 @@ function Dashboard() {
           onChange={(e) => setFilters((f) => ({ ...f, query: e.target.value }))}
         />
         <div className="spacer" />
-        <span className="live" title="Changes by teammates appear within a few seconds">
+        <span
+          className={live.offline ? 'live live-off' : 'live'}
+          role="status"
+          title={
+            live.offline
+              ? 'The server cannot be reached. The dashboard keeps trying; changes by teammates do not show meanwhile.'
+              : 'Changes by teammates appear within a few seconds'
+          }
+        >
           <span className="dot" aria-hidden />
-          Live
+          {liveLabel(live)}
         </span>
         <button className="btn" onClick={() => setAdding(true)}>
           Add developer
@@ -178,6 +186,11 @@ function Dashboard() {
           </div>
         )}
         {isLoading && !state && <div className="empty">Loading...</div>}
+        {live.refreshFailed && (
+          <div className="banner-warn" role="status">
+            Could not refresh.{live.syncedAt === null ? '' : ` Showing the data from ${clockTime(live.syncedAt)}.`} Trying again.
+          </div>
+        )}
         {state && idx && (
           <>
             <StatsBar state={state} todayIso={todayIso} />

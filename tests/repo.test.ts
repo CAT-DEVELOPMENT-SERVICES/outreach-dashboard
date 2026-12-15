@@ -6,6 +6,7 @@ import {
   createCompany,
   createInteraction,
   deleteChild,
+  deleteCompany,
   deleteInteraction,
   exportData,
   getState,
@@ -565,5 +566,98 @@ describe('ids', () => {
     const ids = (await getState(db)).companies.map((c) => c.id)
     expect(new Set(ids).size).toBe(ids.length)
     expect(results.some((r) => r.status === 'fulfilled')).toBe(true)
+  })
+})
+
+describe('rename and remove a developer (ux-6)', () => {
+  const activity = () =>
+    db.query<{ id: number; action: string; entity: string; entity_id: string; company_id: string | null; summary: string; detail: string | null }>(
+      'select id, action, entity, entity_id, company_id, summary, detail::text as detail from activity order by id',
+    )
+
+  it('renames a developer with the duplicate rule of Add developer, and records the old and the new name', async () => {
+    const c = await updateCompany(db, 'C002', { name: 'Beta Campus Europe' }, 'A')
+    expect(c.name).toBe('Beta Campus Europe')
+    const last = (await activity()).at(-1)!
+    expect(last.summary).toBe('edited name')
+    expect(JSON.parse(last.detail!)).toEqual({ name: { from: 'Beta Campus', to: 'Beta Campus Europe' } })
+
+    await expect(updateCompany(db, 'C002', { name: 'alpha data centres' }, 'A')).rejects.toMatchObject({
+      status: 409,
+      message: 'alpha data centres is already on the board (C001).',
+    })
+    await expect(updateCompany(db, 'C002', { name: '  ' }, 'A')).rejects.toMatchObject({ status: 400 })
+    expect((await getState(db)).companies.find((x) => x.id === 'C002')?.name).toBe('Beta Campus Europe')
+  })
+
+  it('removes a developer with everything under it, erases its people from the history and records one activity row', async () => {
+    await createChild(db, 'people', { company_id: 'C001', name: 'Private Person Three', title: 'Director' }, 'A')
+    await updateChild(db, 'people', 'P001', { title: 'Chief Executive Officer' }, 'A')
+    await updateChild(db, 'people', 'P002', { title: 'Head of Development and Land' }, 'A')
+    const gone = await createInteraction(
+      db,
+      { company_id: 'C001', person_id: 'P003', date: '2026-12-14', channel: 'Email', direction: 'Outbound', summary: 'Wrote to Private Person Three' },
+      'A',
+    )
+    await deleteInteraction(db, gone.id, 'A')
+    await createInteraction(db, { company_id: 'C001', person_id: 'P001', date: '2026-12-14', channel: 'Email', direction: 'Outbound' }, 'A')
+    await createInteraction(db, { company_id: 'C001', date: '2026-12-15', channel: 'Phone', direction: 'Inbound' }, 'A')
+    const before = await activity()
+    const version = await getVersion(db)
+
+    await deleteCompany(db, 'C001', { confirm: 'Alpha Data Centres' }, 'B')
+
+    const s = await getState(db)
+    expect(s.companies.map((c) => c.id)).toEqual(['C002'])
+    for (const rows of [s.people, s.projects, s.software, s.sources, s.interactions]) {
+      expect(rows.filter((r) => r.company_id === 'C001')).toEqual([])
+    }
+    expect(s.people.map((p) => p.id)).toEqual(['P002'])
+    expect(await getVersion(db)).toBeGreaterThan(version)
+
+    const after = await activity()
+    expect(after.length).toBe(before.length + 1)
+    const row = after.at(-1)!
+    expect(row).toMatchObject({
+      action: 'delete',
+      entity: 'company',
+      entity_id: 'C001',
+      company_id: 'C001',
+      summary: 'removed Alpha Data Centres (C001) with 2 people, 2 projects, 1 tool, 1 source and 2 logged contacts',
+    })
+    expect(JSON.parse(row.detail!)).toEqual({ people: 2, projects: 2, software: 1, sources: 1, contacts: 2 })
+    // Its people are named by id only; a person of another developer keeps their name.
+    for (const r of after) {
+      for (const text of [r.summary, r.detail ?? '']) {
+        expect(text).not.toContain('Executive One')
+        expect(text).not.toContain('Private Person Three')
+      }
+    }
+    expect(after.some((r) => r.summary === 'edited a person (P001): title')).toBe(true)
+    expect(after.some((r) => r.summary === 'added a person (P003)')).toBe(true)
+    expect(after.some((r) => r.summary === 'edited person Executive Two: title')).toBe(true)
+  })
+
+  it('refuses a removal without the exact name or of an unknown developer, and changes nothing', async () => {
+    const before = await activity()
+    for (const confirm of ['alpha data centres', 'Alpha', '']) {
+      await expect(deleteCompany(db, 'C001', { confirm }, 'B')).rejects.toMatchObject({
+        status: 400,
+        message: 'To remove Alpha Data Centres, type its name exactly as shown.',
+      })
+    }
+    await expect(deleteCompany(db, 'C001', {}, 'B')).rejects.toMatchObject({ status: 400 })
+    await expect(deleteCompany(db, 'C001', { confirm: 'Alpha Data Centres', also: 'x' }, 'B')).rejects.toMatchObject({ status: 400 })
+    await expect(deleteCompany(db, 'C404', { confirm: 'Anything' }, 'B')).rejects.toMatchObject({ status: 404 })
+    const s = await getState(db)
+    expect(s.companies.map((c) => c.id)).toEqual(['C001', 'C002'])
+    expect(s.projects.length).toBe(2)
+    expect((await activity()).length).toBe(before.length)
+  })
+
+  it('accepts the name with surrounding spaces and never gives the removed id out again', async () => {
+    await deleteCompany(db, 'C002', { confirm: '  Beta Campus ' }, 'B')
+    const c = await createCompany(db, { name: 'Beta Campus' }, 'A')
+    expect(c.id).toBe('C003')
   })
 })

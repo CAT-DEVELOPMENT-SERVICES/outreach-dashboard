@@ -1,13 +1,14 @@
 'use client'
 
 import type { Ref } from 'react'
-import { useId } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { DashboardActions } from '@/lib/client'
 import { STAGES, stageColour } from '@/lib/stages'
 import type { StageId } from '@/lib/stages'
 import type { Company } from '@/lib/types'
 import { SourceLink } from '../ui'
 import { BlurField, useRun } from './shared'
+import { stageChoice } from './stageChoice'
 import styles from './drawer.module.css'
 
 interface Props {
@@ -22,6 +23,7 @@ interface Props {
 export default function DrawerHeader({ company, actions, user, headingId, headingRef, onClose }: Props) {
   const run = useRun()
   const stageId = useId()
+  const stage = useStageChoice(company, (next) => void run(() => actions.updateCompany(company.id, { stage: next })))
 
   return (
     <>
@@ -43,12 +45,15 @@ export default function DrawerHeader({ company, actions, user, headingId, headin
         <div className="field">
           <label htmlFor={stageId}>Stage</label>
           <div className={styles.stageWrap}>
-            <span className="dot" style={{ background: stageColour(company.stage) }} aria-hidden />
+            <span className="dot" style={{ background: stageColour(stage.value) }} aria-hidden />
             <select
               id={stageId}
               className="select"
-              value={company.stage}
-              onChange={(e) => void run(() => actions.updateCompany(company.id, { stage: e.target.value as StageId }))}
+              value={stage.value}
+              onPointerDown={stage.choice.pointer}
+              onKeyDown={stage.choice.key}
+              onChange={(e) => stage.choice.change(e.target.value as StageId)}
+              onBlur={stage.choice.flush}
             >
               {STAGES.map((s) => (
                 <option key={s.id} value={s.id} title={s.hint}>
@@ -78,4 +83,19 @@ export default function DrawerHeader({ company, actions, user, headingId, headin
       </div>
     </>
   )
+}
+
+// Holds a keyboard choice of stage until it is final (stageChoice.ts).
+function useStageChoice(company: Company, save: (stage: StageId) => void) {
+  const [pending, setPending] = useState<StageId | null>(null)
+  const latest = useRef({ stage: company.stage, save })
+  useEffect(() => {
+    latest.current = { stage: company.stage, save }
+  })
+  const [choice] = useState(() =>
+    stageChoice<StageId>({ stored: () => latest.current.stage, save: (next) => latest.current.save(next), show: setPending }),
+  )
+  // A choice still waiting when the drawer closes is saved, not lost.
+  useEffect(() => () => choice.flush(), [choice])
+  return { value: (pending ?? company.stage) as StageId, choice }
 }

@@ -372,7 +372,7 @@ h3 {
   font-weight: 600;
   cursor: pointer;
 }
-.tab[aria-selected='true'] {
+.tab[aria-current='page'] {
   background: #fff;
   color: var(--navy);
 }
@@ -403,6 +403,23 @@ h3 {
 .live .dot {
   background: #22c55e;
   box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.25);
+}
+.live-off {
+  color: #fff;
+}
+.live-off .dot {
+  background: #f59e0b;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.3);
+}
+/* A state refresh that failed while older data is on screen. */
+.banner-warn {
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--warn);
+  background: var(--warn-soft);
+  color: var(--ink);
+  font-size: var(--fs-sm);
 }
 .main {
   flex: 1;

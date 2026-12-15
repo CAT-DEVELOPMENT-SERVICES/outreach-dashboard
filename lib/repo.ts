@@ -23,6 +23,7 @@ import { DEFAULT_STAGE, stageFromAny, stageLabel } from './stages'
 import type { Activity, Company, DashboardState, Interaction, Person, Project, Software, Source } from './types'
 import {
   CompanyCreate,
+  CompanyDelete,
   CompanyPatch,
   InteractionCreate,
   InteractionPatch,
@@ -484,6 +485,57 @@ export async function updateCompany(db: Db, id: string, input: unknown, actor: s
       detail: Object.fromEntries(changed.map((f) => [f, { from: (before as unknown as Row)[f] ?? null, to: patch[f] ?? null }])),
     })
     return requireCompany(tx, id)
+  })
+}
+
+const counted = (n: number, one: string, many = `${one}s`) => (n ? `${n} ${n === 1 ? one : many}` : '')
+
+function listed(parts: string[]): string {
+  return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : (parts[0] ?? '')
+}
+
+// Removes a developer and everything under it: people, projects, tools,
+// sources and logged contacts. Its name must be typed again to confirm. Its
+// people are erased from the history as a person delete erases them. One
+// activity row names the developer, an organisation, so its name stays in the
+// history (docs/decisions/2026-12-14-rename-and-remove-developer.md).
+export async function deleteCompany(db: Db, id: string, input: unknown, actor: string): Promise<void> {
+  const { confirm } = parse(CompanyDelete, input)
+  await writeTx(db, async (tx) => {
+    // Every id table, in the fixed order an import takes them, so the delete
+    // waits for a running import and holds the people lock before it redacts
+    // the history (docs/decisions/2026-12-14-person-delete-waits-for-imports.md).
+    await lockTables(tx, ID_TABLES)
+    const company = await lockCompany(tx, id)
+    const name = company.name.trim()
+    if (confirm !== name) throw new HttpError(400, `To remove ${name}, type its name exactly as shown.`)
+    const people = await tx.query<{ id: string; name: string }>('select id, name from people where company_id = $1 order by id', [id])
+    const [n] = await tx.query<{ projects: number; software: number; sources: number; contacts: number }>(
+      `select (select count(*) from projects where company_id = $1)::int as projects,
+              (select count(*) from software where company_id = $1)::int as software,
+              (select count(*) from sources where company_id = $1)::int as sources,
+              (select count(*) from interactions where company_id = $1)::int as contacts`,
+      [id],
+    )
+    // People, projects, tools, sources and logged contacts go with it (on delete cascade).
+    await tx.query('delete from companies where id = $1', [id])
+    if (people.length) await redactPeopleHistory(tx, people)
+    const parts = [
+      counted(people.length, 'person', 'people'),
+      counted(n.projects, 'project'),
+      counted(n.software, 'tool'),
+      counted(n.sources, 'source'),
+      counted(n.contacts, 'logged contact'),
+    ].filter(Boolean)
+    await logActivity(tx, {
+      actor,
+      action: 'delete',
+      entity: 'company',
+      entityId: id,
+      companyId: id,
+      summary: `removed ${name} (${id})${parts.length ? ` with ${listed(parts)}` : ''}`,
+      detail: { people: people.length, ...n },
+    })
   })
 }
 

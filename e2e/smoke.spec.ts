@@ -184,13 +184,50 @@ test('outreach journey', async ({ page, browser }) => {
   await drawer.getByRole('button', { name: /^(add|save)( person)?$/i }).click()
   await expect(page.getByText(/Personal contact details are not stored/).first()).toBeVisible()
 
+  // The person form still holds that input: Escape asks first. Kept open.
+  page.once('dialog', async (d) => {
+    question = d.message()
+    await d.dismiss()
+  })
   await page.keyboard.press('Escape')
+  await expect.poll(() => question).toBe('A form in this drawer has unsaved input. Close and discard it?')
+  await expect(drawer).toBeVisible()
+  await expect(drawer.getByLabel(/^Name/)).toHaveValue('Test Person Four')
+  // The Close button asks too; discarding closes the drawer.
+  question = ''
+  page.once('dialog', async (d) => {
+    question = d.message()
+    await d.accept()
+  })
+  await drawer.getByRole('button', { name: 'Close Beta Campus' }).click()
+  await expect.poll(() => question).toBe('A form in this drawer has unsaved input. Close and discard it?')
   await expect(drawer).toBeHidden()
+
+  // Add developer asks before discarding what was typed, on Cancel and on Escape.
+  await page.getByRole('button', { name: 'Add developer' }).click()
+  const draft = page.getByRole('dialog', { name: 'Add developer' })
+  await draft.getByLabel(/^Segment/).fill('Draft only')
+  question = ''
+  page.once('dialog', async (d) => {
+    question = d.message()
+    await d.accept()
+  })
+  await draft.getByRole('button', { name: 'Cancel' }).click()
+  await expect.poll(() => question).toBe('This form has unsaved input. Close and discard it?')
+  await expect(draft).toBeHidden()
 
   // Add one developer by hand; it opens in the drawer.
   await page.getByRole('button', { name: 'Add developer' }).click()
   const dialog = page.getByRole('dialog', { name: 'Add developer' })
   await dialog.getByLabel(/^Name/).fill('Epsilon Edge')
+  question = ''
+  page.once('dialog', async (d) => {
+    question = d.message()
+    await d.dismiss()
+  })
+  await page.keyboard.press('Escape')
+  await expect.poll(() => question).toBe('This form has unsaved input. Close and discard it?')
+  await expect(dialog.getByLabel(/^Name/)).toHaveValue('Epsilon Edge')
   await dialog.getByRole('button', { name: 'Add developer' }).click()
   await expect(page.getByRole('dialog', { name: /Epsilon Edge/ })).toBeVisible()
   await page.keyboard.press('Escape')
@@ -225,12 +262,99 @@ test('outreach journey', async ({ page, browser }) => {
   await outreach.getByRole('button', { name: /^Delete the contact of/ }).first().click()
   await expect.poll(() => question).toContain('which this contact set, are cleared')
   await expect(outreach.getByText('1 contact logged')).toBeVisible()
-  await page.keyboard.press('Escape')
+
+  // Rename Epsilon Edge: another developer's name is refused, a new one is kept.
+  await eps.getByRole('tab', { name: 'Overview' }).click()
+  await eps.getByRole('button', { name: 'Edit name and research' }).click()
+  const edit = eps.getByRole('form', { name: 'Edit name and research' })
+  await edit.getByLabel(/^Name/).fill('Alpha Data Centres')
+  await edit.getByRole('button', { name: 'Save' }).click()
+  await expect(page.getByText('Alpha Data Centres is already on the board (C001).').first()).toBeVisible()
+  await expect(eps.getByRole('heading', { level: 2 })).toHaveText('Epsilon Edge')
+  await edit.getByLabel(/^Name/).fill('Epsilon Edge Europe')
+  await edit.getByRole('button', { name: 'Save' }).click()
+  await expect(eps.getByRole('heading', { level: 2 })).toHaveText('Epsilon Edge Europe')
+  await expect(page.locator('[data-stage="need_to_contact"]').getByRole('button', { name: /Epsilon Edge Europe/ })).toBeVisible()
+
+  // Remove it: the button waits for the exact name.
+  await eps.getByRole('button', { name: 'Remove developer' }).click()
+  const removal = eps.getByRole('form', { name: 'Remove developer' })
+  await expect(removal).toContainText('and 1 logged contact.')
+  await removal.getByLabel('Type Epsilon Edge Europe to confirm').fill('Epsilon Edge')
+  await expect(removal.getByRole('button', { name: 'Remove developer' })).toBeDisabled()
+  await removal.getByLabel('Type Epsilon Edge Europe to confirm').fill('Epsilon Edge Europe')
+  await removal.getByRole('button', { name: 'Remove developer' }).click()
   await expect(eps).toBeHidden()
+  await expect(page.getByRole('button', { name: /Epsilon Edge/ })).toHaveCount(0)
+  await expect(mate.getByRole('button', { name: /Epsilon Edge/ })).toHaveCount(0, { timeout: 15_000 })
+  expect(new URL(page.url()).searchParams.get('c')).toBeNull()
+
+  // The server checks the typed name and the id too, and only for a signed-in user.
+  const wrongName = await page.request.delete('/api/companies/C001', { data: { confirm: 'alpha data centres' } })
+  expect(wrongName.status()).toBe(400)
+  expect(await wrongName.json()).toEqual({ error: 'To remove Alpha Data Centres, type its name exactly as shown.' })
+  expect((await page.request.delete('/api/companies/not-an-id', { data: { confirm: 'x' } })).status()).toBe(404)
+  const anonymous = await browser.newContext()
+  expect((await anonymous.request.delete(new URL('/api/companies/C001', page.url()).toString(), { data: { confirm: 'Alpha Data Centres' } })).status()).toBe(401)
+  await anonymous.close()
+  await expect(page.getByRole('button', { name: /Alpha Data Centres/ }).first()).toBeVisible()
+
+  // The Stage select saves one keyboard choice, not each arrow press.
+  const patches: string[] = []
+  page.on('request', (r) => {
+    if (r.method() === 'PATCH' && r.url().includes('/api/companies/')) patches.push(r.postData() ?? '')
+  })
+  await page.getByRole('button', { name: /Gamma Edge/ }).first().click()
+  const gamma = page.getByRole('dialog', { name: /Gamma Edge/ })
+  const stage = gamma.getByRole('combobox', { name: 'Stage' })
+  await stage.focus()
+  for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowDown')
+  await expect(stage).toHaveValue('in_conversation')
+  await expect.poll(() => patches.length).toBe(1)
+  await page.waitForTimeout(1000)
+  expect(patches).toEqual([JSON.stringify({ stage: 'in_conversation' })])
+  await gamma.getByRole('tab', { name: /History/ }).click()
+  const history = gamma.getByRole('tabpanel', { name: /History/ })
+  await expect(history.getByText(/moved from/)).toHaveCount(1)
+  await expect(history.getByText('moved from Need to contact to In conversation')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(gamma).toBeHidden()
+
+  // The removal is in the activity log under the developer's name.
+  const views = page.getByRole('navigation', { name: 'Views' })
+  await views.getByRole('button', { name: 'Activity' }).click()
+  await expect(views.getByRole('button', { name: 'Activity' })).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByText(/removed Epsilon Edge Europe \(C\d+\) with 1 logged contact$/)).toBeVisible()
 
   // Graph renders a canvas.
-  await page.getByRole('tab', { name: 'Graph' }).click()
+  await views.getByRole('button', { name: 'Graph' }).click()
+  await expect(views.getByRole('button', { name: 'Graph' })).toHaveAttribute('aria-current', 'page')
+  await expect(views.getByRole('button', { name: 'Board' })).not.toHaveAttribute('aria-current')
   await expect(page.locator('canvas').first()).toBeVisible()
 
   await other.close()
+})
+
+test('the live indicator says when the dashboard cannot reach the server', async ({ page }) => {
+  await signIn(page, 'e2e.offline@catdev.org')
+  const live = page.locator('.topbar').getByRole('status')
+  await expect(live).toHaveText('Live')
+
+  // Version polls fail: Offline, with the time the data was last current.
+  await page.route('**/api/version', (r) => r.abort())
+  await expect(live).toHaveText(/^Offline, last updated \d{2}:\d{2}$/, { timeout: 15_000 })
+  await page.unroute('**/api/version')
+  await expect(live).toHaveText('Live', { timeout: 20_000 })
+
+  // The server is ahead but the state cannot be fetched: a banner says the
+  // data on screen is older, and the indicator says Offline.
+  await page.route('**/api/version', (r) => r.fulfill({ json: { version: 999_999_999 } }))
+  await page.route('**/api/state', (r) => r.abort())
+  const banner = page.getByRole('status').filter({ hasText: 'Could not refresh.' })
+  await expect(banner).toHaveText(/^Could not refresh\. Showing the data from \d{2}:\d{2}\. Trying again\.$/, { timeout: 15_000 })
+  await expect(live).toHaveText(/^Offline, last updated \d{2}:\d{2}$/)
+  await page.unroute('**/api/state')
+  await page.unroute('**/api/version')
+  await expect(banner).toBeHidden({ timeout: 20_000 })
+  await expect(live).toHaveText('Live', { timeout: 20_000 })
 })

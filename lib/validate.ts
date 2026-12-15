@@ -43,6 +43,9 @@ export const companyFields = {
 }
 export const CompanyCreate = z.object(companyFields).partial().required({ name: true }).strict()
 export const CompanyPatch = z.object(companyFields).partial().strict()
+// Removing a developer: the id from the address, and its name typed again.
+export const CompanyId = z.string().regex(/^C[0-9]{3,}$/, 'Not a company id')
+export const CompanyDelete = z.object({ confirm: z.string().trim().max(SHORT) }).strict()
 
 export const personFields = {
   company_id: required(),

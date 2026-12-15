@@ -1,7 +1,10 @@
 'use client'
 
-import type { ReactNode } from 'react'
+import { useId, useState } from 'react'
+import type { FormEvent, ReactNode } from 'react'
+import type { DashboardActions } from '@/lib/client'
 import { daysSince, isDueSoon, isOverdue, splitList } from '@/lib/derive'
+import type { CompanyIndex } from '@/lib/derive'
 import type { Company } from '@/lib/types'
 import { Value, formatDate, timeAgo } from '../ui'
 import { BlurField, RecordForm, changedFields, plural, relativeDays, useInlineForm, useRun } from './shared'
@@ -34,13 +37,17 @@ const RESEARCH: (FieldSpec & { key: ResearchKey })[] = [
   { key: 'researched_on', label: 'Researched on', placeholder: 'YYYY-MM-DD' },
 ]
 
+// The edit form also corrects the name. The server refuses a name another
+// developer on the board already has, as Add developer does.
+const EDIT: FieldSpec[] = [{ key: 'name', label: 'Name', required: true, wide: true }, ...RESEARCH]
+
 function researchValues(c: Company): Record<string, string> {
-  const v: Record<string, string> = {}
+  const v: Record<string, string> = { name: c.name }
   for (const f of RESEARCH) v[f.key] = c[f.key] ?? ''
   return v
 }
 
-export default function OverviewTab({ company, actions, todayIso }: TabProps) {
+export default function OverviewTab({ company, idx, actions, todayIso, onRemoved }: TabProps) {
   const run = useRun()
   const { open: editing, setOpen: setEditing, triggerRef: editRef } = useInlineForm()
   const overdue = isOverdue(company, todayIso)
@@ -103,15 +110,15 @@ export default function OverviewTab({ company, actions, todayIso }: TabProps) {
           <div className={styles.cardHead}>
             <h3 id={`drawer-${company.id}-research`}>Research</h3>
             {!editing && (
-              <button ref={editRef} type="button" className="btn btn-sm" onClick={() => setEditing(true)} aria-label="Edit research">
+              <button ref={editRef} type="button" className="btn btn-sm" onClick={() => setEditing(true)} aria-label="Edit name and research">
                 Edit
               </button>
             )}
           </div>
           {editing ? (
             <RecordForm
-              label="Edit research"
-              fields={RESEARCH}
+              label="Edit name and research"
+              fields={EDIT}
               initial={researchValues(company)}
               submitLabel="Save"
               autoFocus
@@ -122,7 +129,10 @@ export default function OverviewTab({ company, actions, todayIso }: TabProps) {
                   setEditing(false)
                   return true
                 }
-                const r = await run(() => actions.updateCompany(company.id, patch as Partial<Company>), 'Research saved')
+                const r = await run(
+                  () => actions.updateCompany(company.id, patch as Partial<Company>),
+                  'name' in patch ? 'Name and research saved' : 'Research saved',
+                )
                 if (r.ok) setEditing(false)
                 return r.ok
               }}
@@ -136,7 +146,97 @@ export default function OverviewTab({ company, actions, todayIso }: TabProps) {
           )}
         </div>
       </section>
+
+      <RemoveDeveloper company={company} idx={idx} actions={actions} onRemoved={onRemoved} />
     </div>
+  )
+}
+
+// Removing a developer deletes everything under it, so the name must be typed
+// again; the server checks it too.
+function RemoveDeveloper({
+  company,
+  idx,
+  actions,
+  onRemoved,
+}: {
+  company: Company
+  idx: CompanyIndex
+  actions: DashboardActions
+  onRemoved: () => void
+}) {
+  const run = useRun()
+  const inputId = useId()
+  const { open, setOpen, triggerRef } = useInlineForm()
+  const [typed, setTyped] = useState('')
+  const [busy, setBusy] = useState(false)
+  const name = company.name.trim()
+  const matches = typed.trim() === name
+  const under = [
+    plural(idx.people.get(company.id)?.length ?? 0, 'person', 'people'),
+    plural(idx.projects.get(company.id)?.length ?? 0, 'project'),
+    plural(idx.software.get(company.id)?.length ?? 0, 'software tool'),
+    plural(idx.sources.get(company.id)?.length ?? 0, 'source'),
+    plural(idx.interactions.get(company.id)?.length ?? 0, 'logged contact'),
+  ]
+
+  function cancel() {
+    setTyped('')
+    setOpen(false)
+  }
+
+  async function remove(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    if (!matches || busy) return
+    setBusy(true)
+    const r = await run(() => actions.deleteCompany(company.id, typed.trim()), `Removed ${name}`)
+    if (r.ok) onRemoved()
+    else setBusy(false)
+  }
+
+  return (
+    <section className={`card ${styles.dangerCard}`} aria-labelledby={`drawer-${company.id}-remove`}>
+      <div className={styles.cardPad}>
+        <div className={styles.cardHead}>
+          <h3 id={`drawer-${company.id}-remove`}>Remove from the board</h3>
+          {!open && (
+            <button ref={triggerRef} type="button" className="btn btn-sm btn-danger" onClick={() => setOpen(true)}>
+              Remove developer
+            </button>
+          )}
+        </div>
+        {open ? (
+          <form className={styles.formCard} aria-label="Remove developer" onSubmit={remove} noValidate>
+            <p className={`small ${styles.flush}`}>
+              This deletes {name} and everything under it: {under.slice(0, -1).join(', ')} and {under[under.length - 1]}. Its people are also
+              removed from the history. The activity log keeps one entry naming {name}. Backups downloaded earlier still hold it.
+            </p>
+            <div className="field" style={{ marginTop: 10 }}>
+              <label htmlFor={inputId}>Type {name} to confirm</label>
+              <input
+                id={inputId}
+                className="input"
+                value={typed}
+                autoFocus
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(e) => setTyped(e.target.value)}
+              />
+            </div>
+            <div className={styles.formActions}>
+              <button type="submit" className="btn btn-danger" disabled={!matches || busy}>
+                {busy ? 'Removing...' : 'Remove developer'}
+              </button>
+              <button type="button" className="btn" onClick={cancel} disabled={busy}>
+                Cancel
+              </button>
+            </div>
+          </form>
+        ) : (
+          <p className={`muted small ${styles.flush}`}>Deletes this developer and everything recorded under it.</p>
+        )}
+      </div>
+    </section>
   )
 }
 
